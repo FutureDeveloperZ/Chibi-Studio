@@ -1,0 +1,24 @@
+.dockerignore
+  h_0d2b7dea709e7c 1-10
+.github/workflows/docker.yml
+  h_0d2b7dea709e7c 1-47
+DEPLOY.md
+  h_0d2b7dea709e7c 1-44
+Dockerfile
+  h_0d2b7dea709e7c 1-22
+docker-compose.yml
+  h_0d2b7dea709e7c 1-8
+nginx.conf
+  h_0d2b7dea709e7c 1-61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6fa61292f51a5719433383125ab847d2b50b9c7d",
+  "prompts": {},
+  "humans": {
+    "h_0d2b7dea709e7c": {
+      "author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    }
+  }
+}
