@@ -1,0 +1,32 @@
+src/App.tsx
+  h_0d2b7dea709e7c 102,121-146,225-228
+src/components/GuideModal.tsx
+  h_0d2b7dea709e7c 47-49,51-56
+src/components/StageControls.tsx
+  h_0d2b7dea709e7c 100-101,499,501-517,541-569
+src/components/Viewport3D.tsx
+  h_0d2b7dea709e7c 47,492-495,497-499
+src/components/ViewportToolbar.tsx
+  h_0d2b7dea709e7c 7,47,56,182,184-203
+src/engine/CameraRig.ts
+  h_0d2b7dea709e7c 89-90,114-116,124,150-151,157,159,169-172,181-183,187-206,210-211,221,223,230-233,240-241,249,251,255,260,266-267,269,289,306-307,315-316,330-335
+src/engine/ModelOrbitControls.ts
+  h_0d2b7dea709e7c 4-52,54-61,64-77,82,85-87,90-92,95,98-137,142,145-158,160-165,168-174,176-178,180-189,191-196,199-212,214-222,224-360,362-365
+src/engine/SceneManager.ts
+  h_0d2b7dea709e7c 187,216,219-224,380-421,538,546-555,573-581,583-586,1493-1497,1526-1529,1557-1563,1583,1585,1670
+src/store/useStudioStore.ts
+  h_0d2b7dea709e7c 139,301,349,470,682-688
+src/types/studio.ts
+  h_0d2b7dea709e7c 13-14,212
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ec0d204d4d355f9cab91d129d24b779ad011a5d0",
+  "prompts": {},
+  "humans": {
+    "h_0d2b7dea709e7c": {
+      "author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    }
+  }
+}
