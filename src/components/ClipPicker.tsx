@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import {
 	ChevronDown,
 	ChevronUp,
+	Clapperboard,
 	Link2,
 	Play,
 	Repeat,
@@ -43,7 +44,7 @@ export interface ClipPickerProps {
 	defaultOpen?: boolean;
 }
 
-export function ClipPicker({ defaultOpen = true }: ClipPickerProps) {
+export function ClipPicker({ defaultOpen = false }: ClipPickerProps) {
 	const slots = useStudioStore((s) => s.slots);
 	const activeId = useStudioStore((s) => s.activeId);
 	const runtime = useStudioStore((s) => s.runtime);
@@ -147,7 +148,7 @@ export function ClipPicker({ defaultOpen = true }: ClipPickerProps) {
 
 	return (
 		<section className="flex flex-none flex-col border-t border-[var(--card-border)] bg-[var(--panel)]">
-			{/* Collapsible Dock Header */}
+			{/* Sleek Collapsible Motion Clips Dock Bar */}
 			<button
 				type="button"
 				onClick={() => setOpen((prev) => !prev)}
@@ -155,8 +156,14 @@ export function ClipPicker({ defaultOpen = true }: ClipPickerProps) {
 				className="flex w-full items-center justify-between gap-2 bg-[var(--surface)] px-2.5 py-2 text-left transition hover:bg-[var(--panel-subtle)]"
 			>
 				<div className="flex min-w-0 items-center gap-2">
-					<span className="diamond-heading shrink-0">Clips</span>
-					<span className="enikk-mono truncate rounded border border-[var(--line)] bg-[var(--panel-subtle)] px-1.5 py-[1px] text-[10.5px] font-bold text-[var(--accent)]">
+					<Clapperboard size={14} className="shrink-0 text-[var(--cyan)]" />
+					<span className="shrink-0 text-[12px] font-bold text-[var(--text)]">
+						Motion clips
+					</span>
+					<span className="enikk-mono shrink-0 rounded-full border border-[var(--line)] bg-[var(--panel-subtle)] px-1.5 py-[1px] text-[10px] font-bold text-[var(--muted)]">
+						{availableClips.length}
+					</span>
+					<span className="enikk-mono truncate text-[10.5px] font-semibold text-[var(--accent)]">
 						{slot.clip || "idle"}
 					</span>
 					{isRetargeted && motionVariant && (
@@ -165,10 +172,7 @@ export function ClipPicker({ defaultOpen = true }: ClipPickerProps) {
 						</span>
 					)}
 				</div>
-				<div className="flex shrink-0 items-center gap-1.5">
-					<span className="enikk-mono text-[10px] text-[var(--muted)]">
-						{availableClips.length}
-					</span>
+				<div className="flex shrink-0 items-center gap-1">
 					{open ? (
 						<ChevronDown size={14} className="text-[var(--muted)]" />
 					) : (

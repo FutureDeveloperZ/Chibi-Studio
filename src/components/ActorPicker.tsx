@@ -11,7 +11,6 @@ import {
 	Check,
 	ChevronDown,
 	Dices,
-	Film,
 	RotateCcw,
 	Search,
 	SlidersHorizontal,
@@ -31,7 +30,7 @@ import type { NkasChibiVariant } from "../types/studio";
 
 type ActorTab = "all" | "recent" | "favorites";
 
-const BATCH_SIZE = 48;
+const BATCH_SIZE = 80;
 
 const MANUFACTURERS = [
 	"Elysion",
@@ -59,15 +58,6 @@ const ELEMENTS = [
 	{ key: "Electric", color: "#a855f7", className: "el-electric" },
 	{ key: "Iron", color: "#f59e0b", className: "el-iron" },
 ] as const;
-
-const ELEMENT_COLOR_MAP: Record<string, string> = {
-	fire: "#ef4444",
-	water: "#38bdf8",
-	wind: "#22c55e",
-	electric: "#a855f7",
-	electronic: "#a855f7",
-	iron: "#f59e0b",
-};
 
 const BURSTS = ["I", "II", "III", "A"] as const;
 
@@ -433,7 +423,6 @@ function ChibiCard({
 	}, [variant.id]);
 
 	const accent = variant.colorPrimary || "var(--accent)";
-	const elColor = ELEMENT_COLOR_MAP[variant.element.trim().toLowerCase()] ?? "#94a3b8";
 	const imgSrc =
 		imgStage === 0
 			? variant.thumbUrl
@@ -442,44 +431,52 @@ function ChibiCard({
 				: "";
 
 	const isSelected = (targetMode === "actor" && isActor) || (targetMode === "motion" && isMotion);
+	const displayTitle = variant.baseName || variant.name;
+	const displaySub = variant.costumeName || "Default";
+	const cornerTag = variant.weapon || (variant.isCostume ? "ALT" : "SD");
 
 	const handleFavoriteClick = (e: MouseEvent) => {
 		e.stopPropagation();
 		onToggleFavorite(variant.id);
 	};
 
-	const handleMotionClick = (e: MouseEvent) => {
-		e.stopPropagation();
-		onAssignMotionOnly(variant);
+	const handleCardClick = (e: MouseEvent) => {
+		if (e.shiftKey) {
+			onAssignMotionOnly(variant);
+			return;
+		}
+		onSelect(variant);
 	};
 
 	return (
 		<div
 			role="button"
 			tabIndex={0}
-			onClick={() => onSelect(variant)}
+			onClick={handleCardClick}
 			onKeyDown={(e) => {
 				if (e.key === "Enter" || e.key === " ") {
 					e.preventDefault();
 					onSelect(variant);
 				}
 			}}
-			className={`cmd-item group relative flex flex-col overflow-hidden text-left cursor-pointer ${
-				isSelected ? "is-selected" : ""
+			title={`${variant.name} (${variant.id})${variant.squad ? ` · ${variant.squad}` : ""} · ${formatPackBytes(variant.packBytes)} · Shift+Click for Motion only`}
+			className={`group relative flex min-w-0 items-center gap-2 rounded-[8px] border px-1.5 py-1.5 text-left transition cursor-pointer ${
+				isSelected
+					? targetMode === "motion"
+						? "border-[var(--cyan)] bg-[var(--cyan-soft)] shadow-[inset_0_0_0_1px_var(--cyan)]"
+						: "border-[var(--accent)] bg-[var(--accent)]/12 shadow-[inset_0_0_0_1px_var(--accent)]"
+					: "border-[var(--line)] bg-[var(--panel-subtle)]/75 hover:border-[var(--card-border)] hover:bg-[var(--panel-subtle)]"
 			}`}
 		>
-			{/* Character signature color stripe */}
-			<div className="h-[3px] w-full shrink-0" style={{ backgroundColor: accent }} />
-
-			{/* Square Portrait */}
-			<div className="relative aspect-square w-full overflow-hidden bg-[var(--panel-subtle)]">
+			{/* Compact Square Avatar */}
+			<div className="relative h-9 w-9 shrink-0 overflow-hidden rounded-[6px] border border-white/10 bg-[var(--panel)]">
 				{imgSrc ? (
 					<img
 						src={imgSrc}
 						alt={variant.name}
 						loading="lazy"
 						decoding="async"
-						className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
+						className="h-full w-full object-cover"
 						onError={() => {
 							if (
 								imgStage === 0 &&
@@ -494,88 +491,61 @@ function ChibiCard({
 					/>
 				) : (
 					<div
-						className="h-full w-full grid place-items-center"
+						className="h-full w-full grid place-items-center text-[10px] font-bold tracking-wider text-[var(--text)]/80"
 						style={{
-							background: `radial-gradient(circle at 30% 25%, ${accent}44, var(--panel-subtle) 75%)`,
+							background: `linear-gradient(135deg, ${accent}38, var(--panel))`,
 						}}
 					>
-						<span className="text-lg font-bold tracking-widest text-[var(--text)] opacity-80">
-							{getInitials(variant.baseName || variant.name)}
-						</span>
+						{getInitials(displayTitle)}
 					</div>
 				)}
 
-				{/* Top-left badges: NEW / Actor A / Motion B */}
-				<div className="pointer-events-none absolute left-1.5 top-1.5 flex flex-wrap items-center gap-1">
-					{variant.isNew && (
-						<span className="rounded bg-[var(--accent)] px-1 py-[1px] text-[9px] font-bold uppercase tracking-wider text-[var(--accent-ink)] shadow">
-							NEW
-						</span>
-					)}
-					{isActor && (
-						<span className="rounded bg-[var(--accent)] px-1.5 py-[1px] text-[9px] font-bold text-[var(--accent-ink)] shadow">
-							A
-						</span>
-					)}
-					{isMotion && (
-						<span className="rounded bg-[var(--cyan)] px-1.5 py-[1px] text-[9px] font-bold text-black shadow">
-							B
-						</span>
-					)}
-				</div>
+				{/* Subtle active A / B corner marker */}
+				{(isActor || isMotion) && (
+					<div className="pointer-events-none absolute bottom-0.5 left-0.5 flex items-center gap-0.5">
+						{isActor && (
+							<span className="rounded-[3px] bg-[var(--accent)] px-1 text-[8px] font-black leading-[12px] text-[var(--accent-ink)] shadow">
+								A
+							</span>
+						)}
+						{isMotion && (
+							<span className="rounded-[3px] bg-[var(--cyan)] px-1 text-[8px] font-black leading-[12px] text-black shadow">
+								B
+							</span>
+						)}
+					</div>
+				)}
+			</div>
 
-				{/* Top-right favorite star */}
+			{/* Name + Variant / Outfit Subtitle */}
+			<div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+				<div className="truncate text-[12px] font-bold leading-tight text-[var(--text)]">
+					{displayTitle}
+				</div>
+				<div className="truncate text-[10.5px] leading-tight text-[var(--muted)]">
+					{displaySub}
+				</div>
+			</div>
+
+			{/* Right Utility Stack: Star + Cyan Tag */}
+			<div className="flex shrink-0 flex-col items-end justify-between self-stretch py-[1px]">
 				<button
 					type="button"
 					onClick={handleFavoriteClick}
 					title={isFavorite ? "Remove from Favorites" : "Add to Favorites"}
 					aria-label={isFavorite ? "Remove from Favorites" : "Add to Favorites"}
-					className={`absolute right-1.5 top-1.5 grid h-6 w-6 place-items-center rounded bg-black/55 backdrop-blur-xs transition ${
+					className={`grid h-4 w-4 place-items-center rounded transition ${
 						isFavorite
-							? "text-[var(--accent)] opacity-100"
-							: "text-white/75 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-white"
+							? "text-[var(--accent)]"
+							: "text-[var(--muted)]/70 hover:text-[var(--text)]"
 					}`}
 				>
 					<Star size={12} fill={isFavorite ? "currentColor" : "none"} />
 				</button>
 
-				{/* Bottom-left tactical meta pill (Element dot + Weapon) */}
-				<div className="pointer-events-none absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded bg-black/65 px-1.5 py-[2px] text-[9.5px] font-bold text-white backdrop-blur-xs">
-					<span className="el-dot" style={{ backgroundColor: elColor }} />
-					<span>{variant.weapon || "—"}</span>
-				</div>
-
-				{/* Bottom-right quick hover Motion button */}
-				<button
-					type="button"
-					onClick={handleMotionClick}
-					title={`Use ${variant.name}'s motion only (keep Actor A)`}
-					className="absolute bottom-1.5 right-1.5 inline-flex items-center gap-1 rounded border border-[var(--cyan)] bg-black/80 px-1.5 py-[2px] text-[9.5px] font-bold uppercase tracking-wide text-[var(--cyan)] opacity-0 backdrop-blur-xs transition group-hover:opacity-100 focus:opacity-100 hover:bg-[var(--cyan)] hover:text-black"
-				>
-					<Film size={10} />
-					<span>Motion</span>
-				</button>
-			</div>
-
-			{/* Card Metadata */}
-			<div className="flex flex-1 flex-col justify-between gap-1 p-2">
-				<div className="min-w-0">
-					<div className="truncate text-[12px] font-bold leading-tight text-[var(--text)]">
-						{variant.baseName || variant.name}
-					</div>
-					<div className="truncate text-[10.5px] leading-tight text-[var(--muted)]">
-						{variant.costumeName || variant.squad || variant.manufacturer || "Standard"}
-					</div>
-				</div>
-
-				<div className="flex items-center justify-between gap-1 pt-0.5">
-					<span className="enikk-mono truncate text-[10px] text-[var(--muted)]">
-						{variant.id}
-					</span>
-					<span className="enikk-mono shrink-0 rounded bg-[var(--panel-subtle)] px-1 py-[1px] text-[9.5px] text-[var(--muted)] border border-[var(--line)]">
-						{formatPackBytes(variant.packBytes)}
-					</span>
-				</div>
+				<span className="enikk-mono text-[9.5px] font-extrabold leading-none tracking-wide text-[var(--cyan)]">
+					{cornerTag}
+				</span>
 			</div>
 		</div>
 	);
@@ -801,36 +771,9 @@ export function ActorPicker() {
 
 	return (
 		<div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-			{/* Top Tabs + Search Header */}
-			<div className="flex flex-none flex-col gap-2 border-b border-[var(--line)] bg-[var(--panel)] p-2.5">
-				{/* Tabs: All | Recent | Favorites */}
-				<div className="grid grid-cols-3 gap-1 rounded bg-[var(--panel-subtle)] p-0.5 border border-[var(--line)]">
-					{(
-						[
-							{ id: "all", label: `All (${variants.length})` },
-							{ id: "recent", label: `Recent (${recents.length})` },
-							{ id: "favorites", label: `Favs (${favorites.length})` },
-						] as const
-					).map((item) => {
-						const active = tab === item.id;
-						return (
-							<button
-								key={item.id}
-								type="button"
-								onClick={() => setTab(item.id)}
-								className={`rounded px-2 py-1 text-[11px] font-bold uppercase tracking-wide transition ${
-									active
-										? "bg-[var(--accent)] text-[var(--accent-ink)] shadow-xs"
-										: "text-[var(--muted)] hover:text-[var(--text)]"
-								}`}
-							>
-								{item.label}
-							</button>
-						);
-					})}
-				</div>
-
-				{/* Search + Filter / Random / Local GLB Controls */}
+			{/* Compact Search + Filter + Tabs Header */}
+			<div className="flex flex-none flex-col gap-2 border-b border-[var(--line)] bg-[var(--panel)] px-2.5 py-2">
+				{/* Search + Filter Button */}
 				<div className="flex items-center gap-1.5">
 					<div className="relative flex-1 min-w-0">
 						<Search
@@ -844,12 +787,12 @@ export function ActorPicker() {
 							onChange={(e) => setQuery(e.target.value)}
 							placeholder={
 								ui.target === "motion"
-									? "Search Motion B (/)..."
-									: "Search NIKKE, squad, ID (/)..."
+									? "Motion name, outfit or ID"
+									: "Name, outfit or ID"
 							}
 							className="enikk-input !min-h-[32px] !py-1 !pl-8 !pr-7 text-[12.5px]"
 						/>
-						{query && (
+						{query ? (
 							<button
 								type="button"
 								onClick={() => setQuery("")}
@@ -858,6 +801,10 @@ export function ActorPicker() {
 							>
 								<X size={13} />
 							</button>
+						) : (
+							<kbd className="pointer-events-none enikk-mono absolute right-2 top-1/2 -translate-y-1/2 rounded border border-[var(--line)] bg-[var(--panel-subtle)] px-1.5 py-[1px] text-[10px] text-[var(--muted)]">
+								/
+							</kbd>
 						)}
 					</div>
 
@@ -866,43 +813,79 @@ export function ActorPicker() {
 						onClick={() => setFiltersOpen((o) => !o)}
 						title="Toggle NIKKE Facet Filters"
 						aria-expanded={filtersOpen}
-						className={`enikk-btn !min-h-[32px] !px-2 relative ${
+						className={`enikk-btn !min-h-[32px] !px-2.5 text-[11.5px] ${
 							filtersOpen || activeFilterCount > 0 ? "enikk-btn-cyan" : ""
 						}`}
 					>
-						<SlidersHorizontal size={14} />
+						<SlidersHorizontal size={13} />
+						<span>Filter</span>
 						{activeFilterCount > 0 && (
 							<span className="enikk-mono rounded-full bg-[var(--cyan)] px-1 text-[9.5px] font-bold text-black">
 								{activeFilterCount}
 							</span>
 						)}
 					</button>
+				</div>
 
-					<button
-						type="button"
-						onClick={handleRandomPick}
-						disabled={variants.length === 0}
-						title="Pick Random NIKKE"
-						className="enikk-btn !min-h-[32px] !px-2"
-					>
-						<Dices size={14} />
-					</button>
+				{/* Compact Tabs (All | Recent | Favorites) + Count + Random / Upload */}
+				<div className="flex items-center justify-between gap-2">
+					<div className="flex items-center gap-1">
+						{(
+							[
+								{ id: "all", label: "All" },
+								{ id: "recent", label: "Recent" },
+								{ id: "favorites", label: "Favorites" },
+							] as const
+						).map((item) => {
+							const active = tab === item.id;
+							return (
+								<button
+									key={item.id}
+									type="button"
+									onClick={() => setTab(item.id)}
+									className={`rounded-[6px] px-2.5 py-1 text-[11.5px] font-bold transition ${
+										active
+											? "bg-[var(--cyan-soft)] text-[var(--cyan)] border border-[var(--cyan)]/40"
+											: "border border-transparent text-[var(--muted)] hover:text-[var(--text)]"
+									}`}
+								>
+									{item.label}
+								</button>
+							);
+						})}
+					</div>
 
-					<button
-						type="button"
-						onClick={() => fileInputRef.current?.click()}
-						title="Upload Local .glb Model"
-						className="enikk-btn !min-h-[32px] !px-2"
-					>
-						<Upload size={14} />
-					</button>
-					<input
-						ref={fileInputRef}
-						type="file"
-						accept=".glb,.gltf"
-						onChange={handleLocalGlbChange}
-						className="hidden"
-					/>
+					<div className="flex shrink-0 items-center gap-1.5">
+						<span className="enikk-mono text-[11px] text-[var(--muted)]">
+							{filteredVariants.length}
+						</span>
+						<button
+							type="button"
+							onClick={handleRandomPick}
+							disabled={variants.length === 0}
+							title="Pick Random NIKKE"
+							aria-label="Pick Random NIKKE"
+							className="grid h-6 w-6 place-items-center rounded text-[var(--cyan)] transition hover:bg-[var(--panel-subtle)] disabled:opacity-40"
+						>
+							<Dices size={15} />
+						</button>
+						<button
+							type="button"
+							onClick={() => fileInputRef.current?.click()}
+							title="Upload Local .glb Model"
+							aria-label="Upload Local .glb Model"
+							className="grid h-6 w-6 place-items-center rounded text-[var(--muted)] transition hover:bg-[var(--panel-subtle)] hover:text-[var(--text)]"
+						>
+							<Upload size={13} />
+						</button>
+						<input
+							ref={fileInputRef}
+							type="file"
+							accept=".glb,.gltf"
+							onChange={handleLocalGlbChange}
+							className="hidden"
+						/>
+					</div>
 				</div>
 
 				{/* Collapsible NIKKE Facet Filter Bar */}
@@ -1098,16 +1081,16 @@ export function ActorPicker() {
 				)}
 			</div>
 
-			{/* Grid Container */}
-			<div ref={scrollContainerRef} className="min-h-0 flex-1 overflow-y-auto p-2.5">
+			{/* Compact 2-Column Character Tile Grid */}
+			<div ref={scrollContainerRef} className="min-h-0 flex-1 overflow-y-auto p-2">
 				{catalogStatus === "loading" || catalogStatus === "idle" ? (
 					<div className="flex flex-col gap-2">
 						<div className="home-eyebrow">Syncing NKAS Chibi Index...</div>
-						<div className="grid grid-cols-2 gap-2">
-							{Array.from({ length: 8 }).map((_, idx) => (
+						<div className="grid grid-cols-2 gap-1.5">
+							{Array.from({ length: 18 }).map((_, idx) => (
 								<div
 									key={idx}
-									className="enikk-subcard aspect-[3/4] animate-pulse opacity-60"
+									className="enikk-subcard h-[50px] animate-pulse opacity-60"
 								/>
 							))}
 						</div>
@@ -1147,25 +1130,7 @@ export function ActorPicker() {
 					</div>
 				) : (
 					<>
-						<div className="mb-2 flex items-center justify-between text-[10.5px] text-[var(--muted)]">
-							<span>
-								Target:{" "}
-								<strong
-									className={
-										ui.target === "motion"
-											? "text-[var(--cyan)]"
-											: "text-[var(--accent)]"
-									}
-								>
-									{ui.target === "motion" ? "Motion B (Driver)" : "Actor A (Model)"}
-								</strong>
-							</span>
-							<span className="enikk-mono">
-								{filteredVariants.length} {filteredVariants.length === 1 ? "unit" : "units"}
-							</span>
-						</div>
-
-						<div className="grid grid-cols-2 gap-2">
+						<div className="grid grid-cols-2 gap-1.5">
 							{visibleVariants.map((v) => (
 								<ChibiCard
 									key={v.id}
@@ -1182,7 +1147,7 @@ export function ActorPicker() {
 						</div>
 
 						{remaining > 0 && (
-							<div ref={sentinelRef} className="mt-3 flex justify-center">
+							<div ref={sentinelRef} className="mt-2.5 flex justify-center">
 								<button
 									type="button"
 									onClick={() =>
