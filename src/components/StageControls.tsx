@@ -97,6 +97,8 @@ const SOLID_SWATCHES = ["#101112", "#0f172a", "#ffffff", "#1d78d6", "#00b140"];
 export function StageControls() {
 	const stage = useStudioStore((s) => s.stage);
 	const cameraPreset = useStudioStore((s) => s.camera.preset);
+	const flyMode = useStudioStore((s) => s.ui.flyMode);
+	const setFlyMode = useStudioStore((s) => s.setFlyMode);
 	const sceneBridge = useStudioStore((s) => s.sceneBridge);
 	const readySlotsSig = useStudioStore((s) =>
 		Object.values(s.runtime)
@@ -494,12 +496,25 @@ export function StageControls() {
 				</div>
 			</section>
 
-			{/* Camera Presets */}
+			{/* Camera Presets, Lens FOV & Free-Fly */}
 			<section className="enikk-card p-2.5 flex flex-col gap-2.5">
-				<span className="diamond-heading">
-					<Camera className="w-3.5 h-3.5 text-[var(--cyan)]" />
-					Camera Presets
-				</span>
+				<div className="flex items-center justify-between gap-2">
+					<span className="diamond-heading">
+						<Camera className="w-3.5 h-3.5 text-[var(--cyan)]" />
+						Camera &amp; Lens
+					</span>
+					<button
+						type="button"
+						aria-pressed={flyMode}
+						onClick={() => setFlyMode(!flyMode)}
+						title="WASD/Arrows move · E/Space up · Q/C down · Shift fast (V)"
+						className={`enikk-btn enikk-btn-sm !min-h-[22px] !px-2 !text-[10.5px] ${
+							flyMode ? "enikk-btn-cyan" : ""
+						}`}
+					>
+						Fly Cam {flyMode ? "ON" : "OFF"}
+					</button>
+				</div>
 				<div className="grid grid-cols-4 gap-1.5">
 					{CAMERA_PRESETS.map((preset) => {
 						const active = cameraPreset === preset.id;
@@ -522,6 +537,35 @@ export function StageControls() {
 							</button>
 						);
 					})}
+				</div>
+				<div className="flex flex-col gap-1 pt-1 border-t border-[var(--line)]">
+					<div className="flex items-center justify-between text-[11px]">
+						<span className="text-[var(--muted)]">Lens FOV</span>
+						<div className="flex items-center gap-1.5">
+							<span className="enikk-mono">{Math.round(stage.cameraRig.fov ?? 38)}°</span>
+							{(stage.cameraRig.fov ?? 38) !== 38 && (
+								<button
+									type="button"
+									onClick={() => updateCameraRig({ fov: 38 })}
+									className="text-[10px] font-bold uppercase text-[var(--muted)] hover:text-[var(--accent)]"
+								>
+									Reset
+								</button>
+							)}
+						</div>
+					</div>
+					<input
+						type="range"
+						className="enikk-range"
+						min={12}
+						max={100}
+						step={1}
+						value={Math.round(stage.cameraRig.fov ?? 38)}
+						onDoubleClick={() => updateCameraRig({ fov: 38 })}
+						onChange={(e) =>
+							updateCameraRig({ fov: Number.parseInt(e.target.value, 10) })
+						}
+					/>
 				</div>
 			</section>
 

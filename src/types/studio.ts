@@ -10,7 +10,8 @@ export type CameraPreset =
 	| "face"
 	| "squad"
 	| "reset"
-	| "fitCrop";
+	| "fitCrop"
+	| "frame";
 export type ShadingMode = "unlit" | "softLit" | "animeCel" | "wireframe";
 export type StageBackground =
 	| "studio"
@@ -208,6 +209,7 @@ export interface CameraPathKeyframe {
 }
 
 export interface CameraRigSettings {
+	fov: number; // 12..100 deg (default 38)
 	motion: CameraMotionMode;
 	motionSpeed: number; // 0.1 .. 3.0
 	shake: CameraShakeMode;

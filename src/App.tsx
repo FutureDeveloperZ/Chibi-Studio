@@ -99,6 +99,7 @@ export function App() {
 				state.setGizmo("off");
 				state.setPickupMode(false);
 				state.setWalkDrawMode(false);
+				state.setFlyMode(false);
 				return;
 			}
 
@@ -116,6 +117,32 @@ export function App() {
 			}
 
 			if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+			// Yield keys consumed by Free-Fly Camera (either Fly Cam mode or RMB+WASD)
+			if (e.defaultPrevented) return;
+
+			const lower = e.key.toLowerCase();
+			if (lower === "v") {
+				e.preventDefault();
+				state.setFlyMode(!state.ui.flyMode);
+				return;
+			}
+
+			if (lower === "f" && e.shiftKey) {
+				e.preventDefault();
+				state.triggerCameraPreset("reset");
+				return;
+			}
+
+			// While Fly Cam is active, let WASD/Q/E/C/Space/Arrows drive smooth camera movement
+			if (
+				state.ui.flyMode &&
+				["w", "a", "s", "d", "q", "e", "c", " ", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(
+					lower,
+				)
+			) {
+				return;
+			}
 
 			if (e.code === "Space" || e.key === " ") {
 				e.preventDefault();
@@ -178,7 +205,6 @@ export function App() {
 				return;
 			}
 
-			const lower = e.key.toLowerCase();
 			if (lower === "w") {
 				e.preventDefault();
 				state.setGizmo("move");
@@ -196,7 +222,10 @@ export function App() {
 				state.setPickupMode(!state.ui.pickupMode);
 			} else if (lower === "f") {
 				e.preventDefault();
-				state.triggerCameraPreset("fitCrop");
+				const showCrop =
+					(state.ui.right === "export" && state.ui.rightOpen) ||
+					state.exportSettings.showViewfinder;
+				state.triggerCameraPreset(showCrop ? "fitCrop" : "frame");
 			}
 		};
 

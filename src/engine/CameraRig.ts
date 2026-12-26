@@ -86,8 +86,8 @@ function toSphericalViews(keyframes: CameraPathKeyframe[]): { ts: number[]; view
 		const target = new THREE.Vector3(...kf.target);
 		offset.set(...kf.position).sub(target);
 		sph.setFromVector3(offset);
-		const r = Math.max(0.25, sph.radius);
-		const phi = Math.max(0.08, Math.min(Math.PI - 0.08, sph.phi));
+		const r = Math.max(0.08, sph.radius);
+		const phi = Math.max(0.02, Math.min(Math.PI - 0.02, sph.phi));
 		let theta = sph.theta;
 		if (prevTheta !== null) {
 			while (theta - prevTheta > Math.PI) theta -= Math.PI * 2;
@@ -111,18 +111,17 @@ function toSphericalViews(keyframes: CameraPathKeyframe[]): { ts: number[]; view
  * Stateless camera motion, spherical keyframe path, target tracking, and
  * procedural/beat-reactive shake rig.
  *
- * Designed so user OrbitControls always remain responsive when `motion === "off"`,
- * while seamlessly reproducing identical animated camera framing during live playback
- * and frame-by-frame GIF/WebM/MP4 exports.
+ * Keeps user OrbitControls & Free-Fly responsive at all times — including while
+ * tracking a walking character (`aim` / `ride`), shaking, or running procedural
+ * motion — while reproducing identical animated camera framing during exports.
  */
 export class CameraRig {
 	private basePos = new THREE.Vector3(1.55, 1.38, 4.15);
 	private baseTarget = new THREE.Vector3(0, 0.96, 0);
-	private baseFov = 38;
 	private hasBase = false;
 	private activeLastFrame = false;
 
-	// Track base reference for "ride" and "keepSize"
+	// Track reference for "aim", "ride", and "keepSize"
 	private trackAnchor = new THREE.Vector3();
 	private hasTrackAnchor = false;
 	private keepSizeBaseDist = 4.0;
@@ -143,20 +142,21 @@ export class CameraRig {
 	captureBase(camera: THREE.PerspectiveCamera, controls: ModelOrbitControls): void {
 		this.basePos.copy(camera.position);
 		this.baseTarget.copy(controls.target);
-		this.baseFov = camera.fov;
 		this.hasBase = true;
 		this.hasTrackAnchor = false;
 	}
 
 	/**
-	 * Restores the clean un-shaken base camera before user OrbitControls updates,
-	 * then re-captures any user orbit drag changes.
+	 * Restores the clean un-animated base camera before user OrbitControls & Free-Fly
+	 * run so the user can always orbit, zoom, pan, or fly freely without fighting the rig.
 	 */
 	beginFrame(
 		camera: THREE.PerspectiveCamera,
 		controls: ModelOrbitControls,
 		settings: CameraRigSettings,
+		trackPointWorld: THREE.Vector3 | null,
 	): void {
+		const desiredFov = THREE.MathUtils.clamp(settings.fov || 38, 12, 100);
 		const isActive =
 			settings.motion !== "off" ||
 			settings.shake !== "off" ||
@@ -166,10 +166,10 @@ export class CameraRig {
 			if (this.activeLastFrame && this.hasBase) {
 				camera.position.copy(this.basePos);
 				controls.target.copy(this.baseTarget);
-				if (Math.abs(camera.fov - this.baseFov) > 0.01) {
-					camera.fov = this.baseFov;
-					camera.updateProjectionMatrix();
-				}
+			}
+			if (Math.abs(camera.fov - desiredFov) > 0.01) {
+				camera.fov = desiredFov;
+				camera.updateProjectionMatrix();
 			}
 			this.activeLastFrame = false;
 			this.hasTrackAnchor = false;
@@ -178,16 +178,37 @@ export class CameraRig {
 
 		if (!this.activeLastFrame) {
 			this.captureBase(camera, controls);
-		} else if (settings.motion === "off" && settings.trackMode === "off" && this.hasBase) {
-			// Shake-only mode: restore clean base so user can orbit freely while shaking!
+		} else if (settings.motion !== "path" && this.hasBase) {
+			// Restore clean base before OrbitControls/Free-Fly updates so user drag/zoom/fly
+			// always stays responsive even during Aim, Ride, Shake, or Orbit motion.
 			camera.position.copy(this.basePos);
 			controls.target.copy(this.baseTarget);
+		}
+
+		// Live target tracking rides right along with OrbitControls so users can freely
+		// orbit & zoom around a walking/dancing character without getting locked out.
+		if (settings.trackMode !== "off" && trackPointWorld) {
+			if (!this.hasTrackAnchor) {
+				this.trackAnchor.copy(trackPointWorld);
+				this.keepSizeBaseDist = Math.max(0.25, camera.position.distanceTo(trackPointWorld));
+				this.hasTrackAnchor = true;
+			}
+			if (settings.trackMode === "aim") {
+				controls.target.copy(trackPointWorld);
+			} else if (settings.trackMode === "ride") {
+				this.offset.subVectors(trackPointWorld, this.trackAnchor);
+				camera.position.add(this.offset);
+				controls.target.add(this.offset);
+				this.trackAnchor.copy(trackPointWorld);
+			}
+		} else {
+			this.hasTrackAnchor = false;
 		}
 	}
 
 	/**
-	 * Call after `controls.update()` and right before `renderer.render()` (and inside
-	 * `sampleAndRender` during export).
+	 * Call after `controls.update()` and `controls.stepFly()` and right before
+	 * `renderer.render()` (and inside `sampleAndRender` during export).
 	 */
 	apply(
 		timeSec: number,
@@ -197,50 +218,55 @@ export class CameraRig {
 		camera: THREE.PerspectiveCamera,
 		controls: ModelOrbitControls,
 		trackPointWorld: THREE.Vector3 | null,
+		isCapture = false,
 	): void {
+		const desiredFov = THREE.MathUtils.clamp(settings.fov || 38, 12, 100);
 		const isActive =
 			settings.motion !== "off" ||
 			settings.shake !== "off" ||
 			settings.trackMode !== "off";
 
 		if (!isActive) {
+			if (Math.abs(camera.fov - desiredFov) > 0.01) {
+				camera.fov = desiredFov;
+				camera.updateProjectionMatrix();
+			}
 			this.captureBase(camera, controls);
 			return;
 		}
 
 		if (!this.hasBase) {
 			this.captureBase(camera, controls);
-		} else if (settings.motion === "off" && settings.trackMode === "off") {
-			// Preserve user orbit drag in shake-only mode
+		} else if (!isCapture && settings.motion !== "path") {
+			// Preserve any user orbit/pan/zoom/fly delta from this frame
 			this.basePos.copy(camera.position);
 			this.baseTarget.copy(controls.target);
-			this.baseFov = camera.fov;
 		}
 
 		this.activeLastFrame = true;
 		this.nextPos.copy(this.basePos);
 		this.nextTarget.copy(this.baseTarget);
-		let nextFov = this.baseFov;
+		let nextFov = desiredFov;
 
-		// 1. Target Tracking (aim / ride + keepSize)
+		// 1. Target Tracking (deterministic during export capture + keepSize FOV)
 		if (settings.trackMode !== "off" && trackPointWorld) {
 			if (!this.hasTrackAnchor) {
 				this.trackAnchor.copy(trackPointWorld);
-				this.keepSizeBaseDist = Math.max(0.5, this.basePos.distanceTo(trackPointWorld));
+				this.keepSizeBaseDist = Math.max(0.25, this.basePos.distanceTo(trackPointWorld));
 				this.hasTrackAnchor = true;
 			}
 			if (settings.trackMode === "aim") {
 				this.nextTarget.copy(trackPointWorld);
-			} else if (settings.trackMode === "ride") {
+			} else if (settings.trackMode === "ride" && isCapture) {
 				this.offset.subVectors(trackPointWorld, this.trackAnchor);
 				this.nextPos.add(this.offset);
 				this.nextTarget.add(this.offset);
 			}
 			if (settings.keepSize) {
-				const curDist = Math.max(0.4, this.nextPos.distanceTo(this.nextTarget));
-				const halfRad = THREE.MathUtils.degToRad(this.baseFov * 0.5);
+				const curDist = Math.max(0.2, this.nextPos.distanceTo(this.nextTarget));
+				const halfRad = THREE.MathUtils.degToRad(desiredFov * 0.5);
 				const adjRad = Math.atan((Math.tan(halfRad) * this.keepSizeBaseDist) / curDist);
-				nextFov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(adjRad * 2), 14, 78);
+				nextFov = THREE.MathUtils.clamp(THREE.MathUtils.radToDeg(adjRad * 2), 12, 100);
 			}
 		} else {
 			this.hasTrackAnchor = false;
@@ -260,7 +286,7 @@ export class CameraRig {
 			nextFov = sampleMonotoneCubic(ts, views.map((v) => v.fov), normT);
 
 			this.nextTarget.set(tx, ty, tz);
-			this.sph.set(Math.exp(lnR), Math.max(0.08, Math.min(Math.PI - 0.08, phi)), theta);
+			this.sph.set(Math.exp(lnR), Math.max(0.02, Math.min(Math.PI - 0.02, phi)), theta);
 			this.nextPos.copy(this.nextTarget).add(this.offset.setFromSpherical(this.sph));
 		} else if (settings.motion !== "off" && settings.motion !== "path") {
 			this.offset.subVectors(this.nextPos, this.nextTarget);
@@ -277,8 +303,8 @@ export class CameraRig {
 				case "crane":
 					this.sph.phi = THREE.MathUtils.clamp(
 						this.sph.phi - Math.sin(phase * 0.9) * 0.30,
-						0.22,
-						Math.PI * 0.48,
+						0.06,
+						Math.PI - 0.06,
 					);
 					this.sph.radius *= 1 + 0.08 * Math.sin(phase * 0.9);
 					break;
@@ -286,8 +312,8 @@ export class CameraRig {
 					this.sph.theta += phase * 0.72;
 					this.sph.phi = THREE.MathUtils.clamp(
 						this.sph.phi - Math.sin(phase * 0.65) * 0.24,
-						0.24,
-						Math.PI * 0.48,
+						0.06,
+						Math.PI - 0.06,
 					);
 					break;
 				case "breathe":
@@ -301,7 +327,12 @@ export class CameraRig {
 		if (settings.shake !== "off") {
 			const amp = Math.max(0, Math.min(1, (settings.shakeIntensity ?? 45) / 100));
 			this.fwd.subVectors(this.nextTarget, this.nextPos).normalize();
-			this.right.crossVectors(this.fwd, THREE.Object3D.DEFAULT_UP).normalize();
+			this.right.crossVectors(this.fwd, THREE.Object3D.DEFAULT_UP);
+			if (this.right.lengthSq() < 1e-6) {
+				this.right.set(1, 0, 0);
+			} else {
+				this.right.normalize();
+			}
 			this.up.crossVectors(this.right, this.fwd).normalize();
 
 			if (settings.shake === "handheld") {

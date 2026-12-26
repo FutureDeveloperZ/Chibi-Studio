@@ -184,7 +184,7 @@ export class SceneManager {
 		this.scene = new THREE.Scene();
 		const initW = Math.max(1, container.clientWidth);
 		const initH = Math.max(1, container.clientHeight);
-		this.camera = new THREE.PerspectiveCamera(38, initW / initH, 0.05, 120);
+		this.camera = new THREE.PerspectiveCamera(38, initW / initH, 0.03, 1200);
 		this.camera.position.set(1.55, 1.38, 4.15);
 
 		// 3. 3-Point NIKKE Studio Lighting
@@ -213,9 +213,15 @@ export class SceneManager {
 		this.floorGrid = new FloorGrid(12);
 		this.scene.add(this.floorGrid.group);
 
-		// 5. Orbit Controls
+		// 5. Orbit & Free-Fly Controls
 		this.controls = new ModelOrbitControls(this.camera, canvas);
 		this.controls.target.set(0, 0.96, 0);
+		this.controls.onUserInput = () => {
+			const st = useStudioStore.getState();
+			if (st.stage.cameraRig.motion === "path") {
+				st.updateCameraRig({ motion: "off" });
+			}
+		};
 		this.controls.update();
 
 		// 6. TransformControls Gizmo
@@ -371,6 +377,48 @@ export class SceneManager {
 			},
 			opts,
 		);
+
+		// Double-click character or empty viewport to smoothly frame without losing viewing angle
+		const dblRay = new THREE.Raycaster();
+		const dblNdc = new THREE.Vector2();
+		canvas.addEventListener(
+			"dblclick",
+			(e: MouseEvent) => {
+				const state = useStudioStore.getState();
+				if (
+					state.ui.walkDrawMode ||
+					state.ui.pickupMode ||
+					state.ui.skeleton ||
+					this.gizmoDragging
+				) {
+					return;
+				}
+				const rect = canvas.getBoundingClientRect();
+				if (rect.width <= 0 || rect.height <= 0) return;
+				dblNdc.set(
+					((e.clientX - rect.left) / rect.width) * 2 - 1,
+					1 - ((e.clientY - rect.top) / rect.height) * 2,
+				);
+				dblRay.setFromCamera(dblNdc, this.camera);
+
+				let bestSlotId: number | null = null;
+				let bestDist = Infinity;
+				for (const [slotId, managed] of this.managedSlots) {
+					if (!managed.instance) continue;
+					const hits = dblRay.intersectObject(managed.slotGroup, true);
+					if (hits.length > 0 && hits[0].distance < bestDist) {
+						bestDist = hits[0].distance;
+						bestSlotId = slotId;
+					}
+				}
+				if (bestSlotId !== null && bestSlotId !== state.activeId) {
+					state.setActiveId(bestSlotId);
+				}
+				this.applyCameraPreset("frame");
+				this.cameraRig.captureBase(this.camera, this.controls);
+			},
+			opts,
+		);
 	}
 
 	private resize(): void {
@@ -487,7 +535,7 @@ export class SceneManager {
 		this.syncGizmo(latest);
 		this.syncSkeletonOverlay(latest);
 
-		// 8. Camera preset changes & CameraRig motion / tracking / shake
+		// 8. Camera preset changes & CameraRig motion / tracking / shake + Free-Fly
 		const latestAfter = useStudioStore.getState();
 		if (latestAfter.camera.revision !== this.lastCameraRevision) {
 			this.lastCameraRevision = latestAfter.camera.revision;
@@ -495,7 +543,16 @@ export class SceneManager {
 			this.cameraRig.captureBase(this.camera, this.controls);
 		}
 
-		this.cameraRig.beginFrame(this.camera, this.controls, latestAfter.stage.cameraRig);
+		const trackPt = this.getTrackedWorldPoint(latestAfter);
+		this.controls.setFlyMode(latestAfter.ui.flyMode);
+		this.cameraRig.beginFrame(
+			this.camera,
+			this.controls,
+			latestAfter.stage.cameraRig,
+			trackPt,
+		);
+		this.controls.stepFly(rawDt);
+		this.controls.syncDynamicBounds();
 		this.controls.update();
 
 		const beatBpm =
@@ -505,7 +562,6 @@ export class SceneManager {
 			beatBpm,
 			latestAfter.beatSync.offsetSec,
 		);
-		const trackPt = this.getTrackedWorldPoint(latestAfter);
 		this.cameraRig.apply(
 			timeSec,
 			latestAfter.timeline.duration,
@@ -514,7 +570,20 @@ export class SceneManager {
 			this.camera,
 			this.controls,
 			trackPt,
+			false,
 		);
+
+		// Keep far plane dynamically wide enough as the user zooms out or flies across large stages
+		const camDist = this.camera.position.distanceTo(this.controls.target);
+		const minFar = latestAfter.stage.background === "stage3d" ? 5000 : 1200;
+		const neededFar = Math.min(
+			16000,
+			Math.max(minFar, camDist * 3 + 500, this.camera.position.length() * 2 + 500),
+		);
+		if (Math.abs(this.camera.far - neededFar) > 25) {
+			this.camera.far = neededFar;
+			this.camera.updateProjectionMatrix();
+		}
 
 		this.stageManager.update(timeSec, beatClock.pulse, this.camera);
 		this.stageFx.update(
@@ -549,14 +618,6 @@ export class SceneManager {
 		this.keyLight.castShadow = stage.shadow && stage.shading !== "wireframe";
 
 		// Background & 3D Stage sync
-		// 3D stages can span hundreds of metres (plus sky domes), so widen the far plane
-		// while a stage is active and tighten it back for the default studio grid.
-		const desiredFar = stage.background === "stage3d" ? 5000 : 120;
-		if (Math.abs(this.camera.far - desiredFar) > 0.01) {
-			this.camera.far = desiredFar;
-			this.camera.updateProjectionMatrix();
-		}
-
 		const desiredStage3dId =
 			stage.background === "stage3d" ? stage.stage3d.activeId : null;
 		if (desiredStage3dId !== this.lastStage3dId) {
@@ -1429,6 +1490,11 @@ export class SceneManager {
 	applyCameraPreset(preset: CameraPreset): void {
 		const state = useStudioStore.getState();
 		this.controls.resetPitch();
+		if (preset === "reset" && state.stage.cameraRig.fov !== 38) {
+			state.updateCameraRig({ fov: 38 });
+			this.camera.fov = 38;
+			this.camera.updateProjectionMatrix();
+		}
 
 		if (preset === "face") {
 			const managed = this.managedSlots.get(state.activeId);
@@ -1457,7 +1523,10 @@ export class SceneManager {
 			return;
 		}
 
-		const frameAll = preset === "squad" || preset === "fitCrop" || state.slots.length > 1;
+		const frameAll =
+			preset === "squad" ||
+			preset === "fitCrop" ||
+			(preset !== "frame" && state.slots.length > 1);
 		const box = this.computeSubjectsBounds(frameAll);
 		box.getSize(this.tmpSize);
 		box.getCenter(this.tmpCenter);
@@ -1485,6 +1554,13 @@ export class SceneManager {
 		const distH = halfW / Math.tan(hFovRad / 2);
 		const dist = Math.max(distV, distH) * 1.18 + this.tmpSize.z * 0.35;
 
+		const prevDir = this.tmpVec
+			.subVectors(this.camera.position, this.controls.target);
+		if (prevDir.lengthSq() < 1e-4) {
+			prevDir.set(0.32, 0.08, 0.94);
+		}
+		prevDir.normalize();
+
 		this.controls.target.copy(this.tmpCenter);
 
 		switch (preset) {
@@ -1504,12 +1580,9 @@ export class SceneManager {
 					this.tmpCenter.z + dist * 1.05,
 				);
 				break;
+			case "frame":
 			case "fitCrop": {
-				const dir = this.tmpVec
-					.subVectors(this.camera.position, this.controls.target)
-					.normalize();
-				if (dir.lengthSq() < 1e-4) dir.set(0.32, 0.08, 0.94).normalize();
-				this.camera.position.copy(this.tmpCenter).addScaledVector(dir, dist);
+				this.camera.position.copy(this.tmpCenter).addScaledVector(prevDir, dist);
 				break;
 			}
 			case "threeQuarter":
@@ -1594,6 +1667,7 @@ export class SceneManager {
 			this.camera,
 			this.controls,
 			trackPt,
+			true,
 		);
 		this.stageManager.update(timeSec, beatClock.pulse, this.camera);
 		this.stageFx.update(

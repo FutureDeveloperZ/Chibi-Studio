@@ -44,6 +44,7 @@ export function Viewport3D() {
 	const uiRightOpen = useStudioStore((s) => s.ui.rightOpen);
 	const pickupMode = useStudioStore((s) => s.ui.pickupMode);
 	const walkDrawMode = useStudioStore((s) => s.ui.walkDrawMode);
+	const flyMode = useStudioStore((s) => s.ui.flyMode);
 	const setWalkDrawMode = useStudioStore((s) => s.setWalkDrawMode);
 	const showViewfinder = useStudioStore((s) => s.exportSettings.showViewfinder);
 	const stageBackground = useStudioStore((s) => s.stage.background);
@@ -488,8 +489,14 @@ export function Viewport3D() {
 					<span className="font-semibold text-[var(--accent)]">
 						Drag character to lift · Scroll zoom · Esc exit Pick-Up
 					</span>
+				) : flyMode ? (
+					<span className="font-semibold text-[var(--cyan)]">
+						Fly Cam: WASD/Arrows move · E/Space up · Q/C down · Shift fast · Esc exit
+					</span>
 				) : (
-					<span>Left-drag orbit · Right-drag pan · Scroll zoom · W/E/R gizmo</span>
+					<span>
+						Left orbit · Right/Middle pan · Scroll zoom · RMB+WASD / V fly · Dbl-click frame
+					</span>
 				)}
 			</div>
 		</div>

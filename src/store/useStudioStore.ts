@@ -136,6 +136,7 @@ export function createDefaultStageFx(): StageFxSettings {
 
 export function createDefaultCameraRig(): CameraRigSettings {
 	return {
+		fov: 38,
 		motion: "off",
 		motionSpeed: 0.6,
 		shake: "off",
@@ -297,6 +298,7 @@ export interface StudioStore {
 		gizmo: GizmoMode;
 		pickupMode: boolean;
 		walkDrawMode: boolean;
+		flyMode: boolean;
 		guideOpen: boolean;
 		musicOpen: boolean;
 		widen: boolean;
@@ -344,6 +346,7 @@ export interface StudioStore {
 	setGizmo: (mode: GizmoMode) => void;
 	setPickupMode: (on: boolean) => void;
 	setWalkDrawMode: (on: boolean) => void;
+	setFlyMode: (on: boolean) => void;
 	setGuideOpen: (open: boolean) => void;
 	setMusicOpen: (open: boolean) => void;
 	setWiden: (widen: boolean) => void;
@@ -464,6 +467,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 		gizmo: "off",
 		pickupMode: false,
 		walkDrawMode: false,
+		flyMode: false,
 		guideOpen: false,
 		musicOpen: false,
 		widen: false,
@@ -673,6 +677,13 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 				walkDrawMode,
 				gizmo: walkDrawMode ? "off" : s.ui.gizmo,
 				pickupMode: walkDrawMode ? false : s.ui.pickupMode,
+			},
+		})),
+	setFlyMode: (flyMode) =>
+		set((s) => ({
+			ui: {
+				...s.ui,
+				flyMode,
 			},
 		})),
 	setGuideOpen: (guideOpen) => set((s) => ({ ui: { ...s.ui, guideOpen } })),

@@ -4,6 +4,7 @@ import {
 	Maximize,
 	MousePointer2,
 	Move,
+	Navigation,
 	PanelLeftClose,
 	PanelLeftOpen,
 	PanelRightClose,
@@ -43,6 +44,7 @@ export function ViewportToolbar() {
 	const skeleton = useStudioStore((s) => s.ui.skeleton);
 	const pickupMode = useStudioStore((s) => s.ui.pickupMode);
 	const walkDrawMode = useStudioStore((s) => s.ui.walkDrawMode);
+	const flyMode = useStudioStore((s) => s.ui.flyMode);
 
 	const setLeftOpen = useStudioStore((s) => s.setLeftOpen);
 	const setRightOpen = useStudioStore((s) => s.setRightOpen);
@@ -51,6 +53,7 @@ export function ViewportToolbar() {
 	const setSkeleton = useStudioStore((s) => s.setSkeleton);
 	const setPickupMode = useStudioStore((s) => s.setPickupMode);
 	const setWalkDrawMode = useStudioStore((s) => s.setWalkDrawMode);
+	const setFlyMode = useStudioStore((s) => s.setFlyMode);
 	const triggerCameraPreset = useStudioStore((s) => s.triggerCameraPreset);
 
 	const isLeftVisible = !widen && leftOpen;
@@ -176,8 +179,28 @@ export function ViewportToolbar() {
 				</button>
 			</div>
 
-			{/* Right Cluster: Quick Camera Presets + Right Inspector toggle */}
+			{/* Right Cluster: Fly Cam + Quick Camera Presets + Right Inspector toggle */}
 			<div className="pointer-events-auto flex items-center gap-1 rounded-[6px] border border-[var(--card-border)] bg-[var(--panel-glass)] p-1 shadow-[0_8px_24px_rgb(0_0_0/28%)] backdrop-blur-md">
+				<button
+					type="button"
+					onClick={() => setFlyMode(!flyMode)}
+					aria-pressed={flyMode}
+					title="Toggle Free-Fly camera (V: WASD/Arrows move, E/Space up, Q/C down, Shift fast — or hold Right-Click + WASD anytime)"
+					className={`inline-flex h-7 items-center gap-1 rounded-[4px] border px-2 text-[11px] font-bold tracking-[0.02em] transition ${
+						flyMode
+							? "border-[var(--cyan)] bg-[var(--cyan)] text-black"
+							: "border-transparent text-[var(--muted)] hover:border-[var(--line)] hover:bg-[var(--panel-subtle)] hover:text-[var(--text)]"
+					}`}
+				>
+					<Navigation size={12} />
+					<span>Fly</span>
+					<kbd className="hidden rounded bg-black/15 px-1 text-[9.5px] opacity-75 2xl:inline">
+						V
+					</kbd>
+				</button>
+
+				<span className="mx-0.5 h-4 w-px bg-[var(--line)]" aria-hidden="true" />
+
 				<div className="flex items-center gap-0.5" role="group" aria-label="Camera presets">
 					{CAMERA_ITEMS.map(({ preset, label, title }) => (
 						<button
