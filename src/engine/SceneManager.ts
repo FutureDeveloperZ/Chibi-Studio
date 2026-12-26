@@ -18,6 +18,7 @@ import type {
 	Vec3,
 } from "../types/studio";
 import { computeCropRect } from "../export/exportSpec";
+import { BodyColliders } from "./BodyColliders";
 import { canonicalBoneKey, isWeaponBone } from "./canonicalBones";
 import { FloorGrid } from "./FloorGrid";
 import { ModelOrbitControls } from "./ModelOrbitControls";
@@ -689,18 +690,24 @@ export class SceneManager {
 				);
 
 				// Determine motion pack (either own pack or previously loaded cross-retarget pack)
+				const waitingCrossMotion =
+					currentSlot.motion !== actorId &&
+					!currentSlot.motion.startsWith("local:") &&
+					!managed.motionPack;
 				const motionPack =
 					currentSlot.motion === actorId
 						? instance.pack
 						: (managed.motionPack ?? instance.pack);
 				managed.motionPack = motionPack;
 
-				managed.animator = new SdpAnimator(instance, motionPack);
-				managed.spring = new SpringBoneSolver(instance, currentSlot.rig.spring);
+				const colliders = new BodyColliders(instance);
+				managed.animator = new SdpAnimator(instance, motionPack, colliders);
+				managed.spring = new SpringBoneSolver(instance, currentSlot.rig.spring, colliders);
 
 				// Ensure current slot clip is valid on the active motion source
+				// (avoid clobbering a deep-linked cross-motion clip before its motion pack finishes downloading)
 				const availClips = managed.animator.getAvailableClips();
-				if (availClips.length > 0 && !availClips.includes(currentSlot.clip)) {
+				if (!waitingCrossMotion && availClips.length > 0 && !availClips.includes(currentSlot.clip)) {
 					const fallbackClip = pickDefaultIdleClip(
 						motionPack?.variantId ?? actorId,
 						availClips,
@@ -720,12 +727,15 @@ export class SceneManager {
 				const latestState = useStudioStore.getState();
 				const latestSlot = latestState.slots.find((s) => s.id === managed.id);
 				if (latestSlot && managed.animator) {
+					const isCross = latestSlot.motion !== latestSlot.actor;
 					managed.animator.evaluate(
 						latestState.timeline.time,
 						latestSlot,
 						latestState.timeline.chainSequence,
+						0,
 					);
-					managed.spring?.warmup(16);
+					managed.spring?.setAnimatedPaths(managed.animator.getActivelyAnimatedBones());
+					managed.spring?.warmup(16, isCross);
 				}
 
 				// Auto-frame camera on initial first load of slot 1
@@ -786,7 +796,18 @@ export class SceneManager {
 						}
 					}
 					this.publishSlotRuntimeMeta(managed);
-					managed.spring?.warmup(12);
+					const freshState = useStudioStore.getState();
+					const freshSlot = freshState.slots.find((s) => s.id === managed.id);
+					if (freshSlot) {
+						managed.animator.evaluate(
+							freshState.timeline.time,
+							freshSlot,
+							freshState.timeline.chainSequence,
+							0,
+						);
+						managed.spring?.setAnimatedPaths(managed.animator.getActivelyAnimatedBones());
+						managed.spring?.warmup(12, freshSlot.motion !== freshSlot.actor);
+					}
 				}
 			} catch (err) {
 				if (abort.signal.aborted || this.disposed) return;
@@ -934,15 +955,17 @@ export class SceneManager {
 						? globalTime % Math.max(slotDur, 1 / 30)
 						: Math.min(globalTime, slotDur);
 
-			managed.animator.evaluate(slotTime, slot, state.timeline.chainSequence);
-
 			// Reset spring physics cleanly whenever clip/motion/facing/mirror changes
 			// so sudden frontYaw snaps (e.g. idle 63° -> talk_1 -1.7°) never fling hair!
 			const clipKey = `${slot.motion}|${slot.clip}|${slot.clipChain.join(",")}|${slot.rig.alignFront}|${slot.rig.mirror ? 1 : 0}`;
 			const clipChanged = managed.lastClipKey !== clipKey;
 			managed.lastClipKey = clipKey;
 
-			// Secondary hair/skirt spring physics (automatically skips bones already keyframe-animated)
+			const isCross = slot.motion !== slot.actor;
+			const evalDt = clipChanged || warmupPhysics ? 0 : dtSec;
+			managed.animator.evaluate(slotTime, slot, state.timeline.chainSequence, evalDt);
+
+			// Secondary hair/skirt/cloth spring physics + cross-retarget anatomical clearance
 			if (managed.spring) {
 				managed.spring.updateSettings(slot.rig.spring);
 				managed.spring.setAnimatedPaths(managed.animator.getActivelyAnimatedBones());
@@ -953,9 +976,9 @@ export class SceneManager {
 				managed.spring.setExcluded(this.tmpMutedSet);
 
 				if (clipChanged || warmupPhysics) {
-					managed.spring.warmup(isCapture ? 24 : 10);
+					managed.spring.warmup(isCapture ? 24 : 10, isCross);
 				} else {
-					managed.spring.step(dtSec);
+					managed.spring.step(dtSec, isCross);
 				}
 			}
 

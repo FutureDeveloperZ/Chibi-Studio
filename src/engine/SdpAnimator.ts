@@ -3,19 +3,24 @@ import { getAutoChainForClip, pickDefaultIdleClip } from "../services/nkasCatalo
 import { getClipFloatData } from "../services/sdpLoader";
 import type { LoadedSdpPack, ParsedChibiInstance, SdpClipEntry } from "../types/sdp";
 import type { Slot } from "../types/studio";
+import { type BodyColliders, ColliderGroup } from "./BodyColliders";
 import {
 	canonicalBoneKey,
+	classifyBodyRegion,
+	isFaceBone,
 	isHipsBone,
 	mirrorBonePath,
 	resolveMixerRegion,
 } from "./canonicalBones";
 
 const DEG2RAD = Math.PI / 180;
+const ROLL_DELTA_CANON_RE = /^bip001 [lr] (?:toe\d*|finger\d+)$/;
 
 interface PackBoneLookup {
 	pack: LoadedSdpPack;
 	byExactPath: Map<string, number>;
 	byCanonical: Map<string, number>;
+	bindLocalQuats: (THREE.Quaternion | null)[];
 	estimatedHipsHeight: number;
 }
 
@@ -40,7 +45,23 @@ interface BoundBoneMapping {
 	isHips: boolean;
 	allowCrossPos: boolean;
 	allowCrossScale: boolean;
+	useBindDelta: boolean;
+	srcBindQuatInv: THREE.Quaternion | null;
+	dstRestQuat: THREE.Quaternion | null;
 	sourceIdx: number;
+}
+
+interface ArmClearanceState {
+	side: "l" | "r";
+	upperNode: THREE.Object3D;
+	foreNode: THREE.Object3D;
+	handNode: THREE.Object3D;
+	midBindRadii: Float32Array;
+	handBindRadii: Float32Array;
+	midRadius: number;
+	handRadius: number;
+	outwardSign: number;
+	angle: number;
 }
 
 export interface ActiveClipResolution {
@@ -54,6 +75,61 @@ export interface ActiveClipResolution {
 
 const packLookupCache = new WeakMap<LoadedSdpPack, PackBoneLookup>();
 const packClipChannelCache = new WeakMap<LoadedSdpPack, Map<string, ClipChannelMap>>();
+
+function extractGlbBindLocalQuats(pack: LoadedSdpPack): (THREE.Quaternion | null)[] {
+	const out: (THREE.Quaternion | null)[] = new Array(pack.hdr.bones.length).fill(null);
+	try {
+		const glbStart = pack.baseOffset + pack.glbOffset;
+		if (glbStart + 20 > pack.rawBuffer.byteLength) return out;
+		const dv = new DataView(pack.rawBuffer);
+		const jsonLen = dv.getUint32(glbStart + 12, true);
+		if (jsonLen === 0 || glbStart + 20 + jsonLen > pack.rawBuffer.byteLength) return out;
+		const glbJson = JSON.parse(
+			new TextDecoder().decode(new Uint8Array(pack.rawBuffer, glbStart + 20, jsonLen)),
+		) as { nodes?: { name?: string; children?: number[]; rotation?: number[] }[] };
+		const nodes = glbJson.nodes;
+		if (!Array.isArray(nodes)) return out;
+
+		const parents = new Map<number, number>();
+		for (let i = 0; i < nodes.length; i++) {
+			const children = nodes[i]?.children;
+			if (!children) continue;
+			for (const c of children) parents.set(c, i);
+		}
+
+		const byPath = new Map<string, THREE.Quaternion>();
+		for (let i = 0; i < nodes.length; i++) {
+			const parts: string[] = [];
+			let cur: number | undefined = i;
+			while (cur !== undefined) {
+				const nm = nodes[cur]?.name;
+				if (nm) parts.unshift(nm);
+				cur = parents.get(cur);
+			}
+			const full = parts.join("/");
+			if (!full) continue;
+			const rot = nodes[i]?.rotation;
+			const q =
+				Array.isArray(rot) && rot.length === 4
+					? new THREE.Quaternion(rot[0], rot[1], rot[2], rot[3]).normalize()
+					: new THREE.Quaternion();
+			byPath.set(full, q);
+			const slashIdx = full.indexOf("/");
+			if (slashIdx >= 0) {
+				const stripped = full.slice(slashIdx + 1);
+				if (!byPath.has(stripped)) byPath.set(stripped, q);
+			}
+		}
+
+		for (let i = 0; i < pack.hdr.bones.length; i++) {
+			const bp = pack.hdr.bones[i];
+			out[i] = byPath.get(bp) ?? null;
+		}
+	} catch {
+		// Fall back cleanly to null entries if GLB JSON cannot be parsed
+	}
+	return out;
+}
 
 function getPackLookup(pack: LoadedSdpPack): PackBoneLookup {
 	let cached = packLookupCache.get(pack);
@@ -70,6 +146,8 @@ function getPackLookup(pack: LoadedSdpPack): PackBoneLookup {
 			byCanonical.set(canon, i);
 		}
 	}
+
+	const bindLocalQuats = extractGlbBindLocalQuats(pack);
 
 	// Estimate pelvis height from default idle clip's hips position channel
 	let estimatedHipsHeight = 0.76;
@@ -96,7 +174,7 @@ function getPackLookup(pack: LoadedSdpPack): PackBoneLookup {
 		}
 	}
 
-	cached = { pack, byExactPath, byCanonical, estimatedHipsHeight };
+	cached = { pack, byExactPath, byCanonical, bindLocalQuats, estimatedHipsHeight };
 	packLookupCache.set(pack, cached);
 	return cached;
 }
@@ -149,10 +227,13 @@ function buildOverridesSignature(slot: Slot): string {
 
 export class SdpAnimator {
 	private readonly instance: ParsedChibiInstance;
+	private readonly colliders: BodyColliders | null;
 	private motionPack: LoadedSdpPack | null;
 
 	private readonly targetBoneSet: Set<string>;
 	private readonly targetCanonToPath = new Map<string, string>();
+	private readonly targetRestQuatByPath = new Map<string, THREE.Quaternion>();
+	private readonly armClearances: ArmClearanceState[] = [];
 	private readonly hipsPath: string | null;
 	private readonly actorEstimatedHipsHeight: number;
 
@@ -185,9 +266,17 @@ export class SdpAnimator {
 	private readonly vRel = new THREE.Vector3();
 	private readonly vTestPos = new THREE.Vector3();
 	private readonly vTestNeg = new THREE.Vector3();
+	private readonly vArmMid = new THREE.Vector3();
+	private readonly vArmWrist = new THREE.Vector3();
+	private readonly vArmTest = new THREE.Vector3();
 
-	constructor(instance: ParsedChibiInstance, motionPack: LoadedSdpPack | null) {
+	constructor(
+		instance: ParsedChibiInstance,
+		motionPack: LoadedSdpPack | null,
+		colliders?: BodyColliders | null,
+	) {
 		this.instance = instance;
+		this.colliders = colliders ?? null;
 		this.motionPack = motionPack;
 		this.targetBoneSet = new Set(instance.bonePaths);
 
@@ -196,6 +285,10 @@ export class SdpAnimator {
 			if (canon && !this.targetCanonToPath.has(canon)) {
 				this.targetCanonToPath.set(canon, p);
 			}
+		}
+
+		for (const r of instance.restPoses) {
+			this.targetRestQuatByPath.set(r.path, r.quaternion.clone().normalize());
 		}
 
 		this.hipsPath =
@@ -207,9 +300,57 @@ export class SdpAnimator {
 			? getPackLookup(instance.pack).estimatedHipsHeight
 			: instance.hipsRestHeight || 0.76;
 
+		this.initArmClearances();
+
 		if (!instance.pack && instance.glbAnimations.length > 0) {
 			this.glbMixer = new THREE.AnimationMixer(instance.scene);
 		}
+	}
+
+	private initArmClearances(): void {
+		if (!this.colliders) return;
+		const H = this.colliders.hipsHeight;
+		const midR = 0.068 * H;
+		const handR = 0.055 * H;
+		const pelvisPath = this.targetCanonToPath.get("bip001 pelvis");
+		const pelvisNode = pelvisPath ? this.instance.boneMap[pelvisPath] : undefined;
+		const pelvisBindX = pelvisNode ? (this.colliders.bindFrames.get(pelvisNode)?.pos.x ?? 0) : 0;
+
+		for (const side of ["l", "r"] as const) {
+			const upperPath = this.targetCanonToPath.get(`bip001 ${side} upperarm`);
+			const forePath = this.targetCanonToPath.get(`bip001 ${side} forearm`);
+			const handPath = this.targetCanonToPath.get(`bip001 ${side} hand`);
+			if (!upperPath || !forePath || !handPath) continue;
+			const upperNode = this.instance.boneMap[upperPath];
+			const foreNode = this.instance.boneMap[forePath];
+			const handNode = this.instance.boneMap[handPath];
+			if (!upperNode || !foreNode || !handNode) continue;
+
+			const upperBind = this.colliders.bindFrames.get(upperNode);
+			const foreBind = this.colliders.bindFrames.get(foreNode);
+			const handBind = this.colliders.bindFrames.get(handNode);
+			if (!upperBind || !foreBind || !handBind) continue;
+
+			const midBind = foreBind.pos.clone().lerp(handBind.pos, 0.5);
+			const outwardSign = Math.sign(upperBind.pos.x - pelvisBindX) || (side === "l" ? -1 : 1);
+
+			this.armClearances.push({
+				side,
+				upperNode,
+				foreNode,
+				handNode,
+				midBindRadii: this.colliders.bindRadii(midBind, midR, ColliderGroup.torso),
+				handBindRadii: this.colliders.bindRadii(handBind.pos, handR, ColliderGroup.torso),
+				midRadius: midR,
+				handRadius: handR,
+				outwardSign,
+				angle: 0,
+			});
+		}
+	}
+
+	resetClearanceHistory(): void {
+		for (const ac of this.armClearances) ac.angle = 0;
 	}
 
 	setMotionPack(motionPack: LoadedSdpPack | null): void {
@@ -217,6 +358,7 @@ export class SdpAnimator {
 		this.motionPack = motionPack;
 		this.motionMappingKey = "";
 		this.motionMapping = [];
+		this.resetClearanceHistory();
 	}
 
 	getMotionPack(): LoadedSdpPack | null {
@@ -334,6 +476,10 @@ export class SdpAnimator {
 		const lookup = getPackLookup(sourcePack);
 		const mirror = slot.rig.mirror;
 		const overrides = slot.rig.overrides;
+		const isCrossPack = isMotionB && sourcePack.variantId !== this.instance.variantId;
+		const actorBaseChar = this.instance.variantId.split("_")[0];
+		const sourceBaseChar = sourcePack.variantId.split("_")[0];
+		const sameBaseChar = Boolean(actorBaseChar && actorBaseChar === sourceBaseChar);
 		const mappings: BoundBoneMapping[] = [];
 
 		for (const targetPath of this.instance.bonePaths) {
@@ -342,6 +488,8 @@ export class SdpAnimator {
 
 			const ov = overrides[targetPath];
 			if (ov?.muted) continue;
+
+			const directRegion = classifyBodyRegion(targetPath);
 
 			let sourceIdx: number | undefined;
 			if (isMotionB && ov?.source) {
@@ -353,6 +501,13 @@ export class SdpAnimator {
 			}
 
 			if (sourceIdx === undefined) {
+				// During cross-character retargeting, never auto-map character-specific
+				// secondary bones (chest, jacket, skirt, hair, ribbons, Bone0xx) onto
+				// a different character's rig just because two names happen to coincide.
+				if (isCrossPack && directRegion === "secondary" && !sameBaseChar) {
+					continue;
+				}
+
 				const lookupPath = mirror
 					? (mirrorBonePath(targetPath, this.targetBoneSet) ?? targetPath)
 					: targetPath;
@@ -368,6 +523,22 @@ export class SdpAnimator {
 
 			if (sourceIdx === undefined) continue;
 
+			const srcBindQ = lookup.bindLocalQuats[sourceIdx] ?? null;
+			const dstRestQ = this.targetRestQuatByPath.get(targetPath) ?? null;
+
+			// Even across costumes of the same character, skip secondary bone collisions
+			// when their authored bind orientations diverge substantially (> 20°).
+			if (
+				isCrossPack &&
+				!ov?.source &&
+				directRegion === "secondary" &&
+				srcBindQ &&
+				dstRestQ &&
+				srcBindQ.angleTo(dstRestQ) > 20 * DEG2RAD
+			) {
+				continue;
+			}
+
 			const canonical = canonicalBoneKey(targetPath);
 			const isHips = isHipsBone(targetPath, this.hipsPath);
 			const allowCrossPos =
@@ -376,6 +547,15 @@ export class SdpAnimator {
 				canonical === "bip001 footsteps";
 			const allowCrossScale = false;
 
+			// Face bones and fingers/toes with rolled local axes (e.g. 70°–170° rest-axis
+			// differences between characters) must transfer via parent-space bind delta
+			// instead of raw local quaternion overwrite.
+			const bindDiffRad = srcBindQ && dstRestQ ? srcBindQ.angleTo(dstRestQ) : 0;
+			const useBindDelta =
+				isCrossPack &&
+				Boolean(srcBindQ && dstRestQ) &&
+				(isFaceBone(targetPath) || (ROLL_DELTA_CANON_RE.test(canonical) && bindDiffRad > 25 * DEG2RAD));
+
 			mappings.push({
 				targetPath,
 				targetNode,
@@ -383,6 +563,9 @@ export class SdpAnimator {
 				isHips,
 				allowCrossPos,
 				allowCrossScale,
+				useBindDelta,
+				srcBindQuatInv: useBindDelta && srcBindQ ? srcBindQ.clone().invert() : null,
+				dstRestQuat: useBindDelta && dstRestQ ? dstRestQ.clone() : null,
 				sourceIdx,
 			});
 		}
@@ -479,7 +662,15 @@ export class SdpAnimator {
 					this.qTmp.copy(this.q0).slerp(this.q1, w);
 				}
 
-				if (mirror) {
+				if (m.useBindDelta && m.srcBindQuatInv && m.dstRestQuat) {
+					// Transfer parent-space delta from source bind pose onto target bind pose
+					// so flipped/rolled toe, finger, or eye local axes never twist 70°–170°.
+					this.qTmp.multiply(m.srcBindQuatInv).normalize();
+					if (mirror) {
+						this.qTmp.set(this.qTmp.x, -this.qTmp.y, -this.qTmp.z, this.qTmp.w);
+					}
+					this.qTmp.multiply(m.dstRestQuat).normalize();
+				} else if (mirror) {
 					// Reflect across sagittal YZ plane: (x, -y, -z, w)
 					this.qTmp.set(this.qTmp.x, -this.qTmp.y, -this.qTmp.z, this.qTmp.w);
 				}
@@ -576,6 +767,118 @@ export class SdpAnimator {
 		}
 	}
 
+	/**
+	 * Gently abducts upper arms outward during cross-character retargeting whenever
+	 * the forearm or wrist penetrates the target character's mesh-fitted torso/chest capsule.
+	 */
+	private applyCrossArmClearance(slot: Slot, dtSec: number): void {
+		if (!this.colliders || this.armClearances.length === 0) return;
+
+		this.instance.scene.updateWorldMatrix(true, true);
+		this.colliders.updateTorso();
+
+		const sceneScale = this.instance.scene.matrixWorld.getMaxScaleOnAxis() || 1;
+		const tolerance = 0.008 * this.colliders.hipsHeight * sceneScale;
+
+		// Character forward axis in world space (+Z in scene frame, since scene.rotation.y aligns front)
+		this.instance.scene.getWorldQuaternion(this.qParentWorld);
+		this.vForward.set(0, 0, 1).applyQuaternion(this.qParentWorld).normalize();
+
+		const spinePath =
+			this.targetCanonToPath.get("bip001 spine1") ??
+			this.targetCanonToPath.get("bip001 spine") ??
+			this.targetCanonToPath.get("bip001 pelvis");
+		const spineNode = spinePath ? this.instance.boneMap[spinePath] : this.instance.root;
+		this.vSpine.setFromMatrixPosition(spineNode.matrixWorld);
+
+		for (const ac of this.armClearances) {
+			const region = ac.side === "l" ? "leftArm" : "rightArm";
+			const upperPath = this.targetCanonToPath.get(`bip001 ${ac.side} upperarm`);
+			if (
+				slot.rig.regions[region] === "rest" ||
+				(upperPath && slot.rig.overrides[upperPath]?.muted) ||
+				!ac.upperNode.parent
+			) {
+				ac.angle = 0;
+				continue;
+			}
+
+			this.vShoulder.setFromMatrixPosition(ac.upperNode.matrixWorld);
+			this.vElbow.setFromMatrixPosition(ac.foreNode.matrixWorld);
+			this.vArmWrist.setFromMatrixPosition(ac.handNode.matrixWorld);
+			this.vArmMid.copy(this.vElbow).lerp(this.vArmWrist, 0.5).sub(this.vShoulder);
+			this.vArmWrist.sub(this.vShoulder);
+
+			const evalDepth = (rad: number): number => {
+				this.qWorldDelta.setFromAxisAngle(this.vForward, rad);
+				this.vArmTest.copy(this.vArmMid).applyQuaternion(this.qWorldDelta).add(this.vShoulder);
+				const dMid = this.colliders!.torsoDepth(
+					this.vArmTest,
+					ac.midRadius * sceneScale,
+					ac.midBindRadii,
+				);
+				this.vArmTest.copy(this.vArmWrist).applyQuaternion(this.qWorldDelta).add(this.vShoulder);
+				const dHand = this.colliders!.torsoDepth(
+					this.vArmTest,
+					ac.handRadius * sceneScale,
+					ac.handBindRadii,
+				);
+				return Math.max(dMid, dHand);
+			};
+
+			const depth0 = evalDepth(0);
+			let targetAngle = 0;
+
+			if (depth0 > tolerance) {
+				// Pick the sign around vForward that swings the elbow outward away from spine midline
+				const testRad = 8 * DEG2RAD;
+				this.vRel.subVectors(this.vElbow, this.vShoulder);
+				this.qWorldDelta.setFromAxisAngle(this.vForward, testRad);
+				this.vTestPos.copy(this.vRel).applyQuaternion(this.qWorldDelta).add(this.vShoulder);
+				this.qTmp.setFromAxisAngle(this.vForward, -testRad);
+				this.vTestNeg.copy(this.vRel).applyQuaternion(this.qTmp).add(this.vShoulder);
+
+				const distPos = Math.hypot(this.vTestPos.x - this.vSpine.x, this.vTestPos.z - this.vSpine.z);
+				const distNeg = Math.hypot(this.vTestNeg.x - this.vSpine.x, this.vTestNeg.z - this.vSpine.z);
+				const sign = distPos >= distNeg ? 1 : -1;
+
+				const maxRad = 16 * DEG2RAD;
+				const endDepth = evalDepth(sign * maxRad);
+				if (endDepth < depth0) {
+					let lo = 0;
+					let hi = maxRad;
+					const desired = Math.max(endDepth, tolerance * 0.5);
+					for (let iter = 0; iter < 8; iter++) {
+						const mid = (lo + hi) * 0.5;
+						if (evalDepth(sign * mid) > desired) lo = mid;
+						else hi = mid;
+					}
+					const fade = Math.min(1, (depth0 - endDepth) / Math.max(1e-5, tolerance));
+					targetAngle = sign * hi * fade * fade * (3 - 2 * fade);
+				}
+			}
+
+			if (dtSec > 0) {
+				const maxDelta = Math.PI * dtSec;
+				ac.angle += Math.max(-maxDelta, Math.min(maxDelta, targetAngle - ac.angle));
+			} else {
+				ac.angle = targetAngle;
+			}
+
+			if (Math.abs(ac.angle) < 1e-4) continue;
+
+			this.qWorldDelta.setFromAxisAngle(this.vForward, ac.angle);
+			ac.upperNode.parent.getWorldQuaternion(this.qParentWorld);
+			this.qParentInv.copy(this.qParentWorld).invert();
+			this.qOffset
+				.copy(this.qParentInv)
+				.multiply(this.qWorldDelta)
+				.multiply(this.qParentWorld);
+			ac.upperNode.quaternion.premultiply(this.qOffset).normalize();
+			ac.upperNode.updateWorldMatrix(true, true);
+		}
+	}
+
 	private applyBoneOverrides(slot: Slot): void {
 		const overrides = slot.rig.overrides;
 		for (const path in overrides) {
@@ -658,18 +961,20 @@ export class SdpAnimator {
 		globalTime: number,
 		slot: Slot,
 		chainSequence: boolean,
+		dtSec = 0,
 	): ActiveClipResolution | null {
 		this.resetPose();
 		this.animatedBonesOut.clear();
 
 		const resolved = this.resolveActiveClip(globalTime, slot, chainSequence);
 		let activeEntry: SdpClipEntry | null = null;
+		let isCross = false;
 
 		if (this.motionPack && resolved) {
 			const motionClipMap = getClipChannelMap(this.motionPack, resolved.clipName);
 			if (motionClipMap) {
 				activeEntry = motionClipMap.entry;
-				const isCross = this.motionPack.variantId !== this.instance.variantId;
+				isCross = this.motionPack.variantId !== this.instance.variantId;
 				let hipsScale = 1;
 				if (isCross && slot.rig.rootMode === "ground-scaled") {
 					const srcHips = getPackLookup(this.motionPack).estimatedHipsHeight;
@@ -769,6 +1074,13 @@ export class SdpAnimator {
 		// Symmetrical arm spread abduction
 		if (Math.abs(slot.rig.armSpread) > 0.01) {
 			this.applyArmSpread(slot.rig.armSpread);
+		}
+
+		// Automatic torso/chest clearance for cross-character arm animations
+		if (isCross) {
+			this.applyCrossArmClearance(slot, dtSec);
+		} else {
+			this.resetClearanceHistory();
 		}
 
 		// Per-bone Euler rotation overrides

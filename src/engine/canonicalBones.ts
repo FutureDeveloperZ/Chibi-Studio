@@ -11,8 +11,13 @@ const WEAPON_TOKEN_RE =
 
 const SOCKET_OR_NUB_RE = /(?:^|[/_-\s])(socket_|.*nub$|dummy|effector|ik_|pivot|locator)/i;
 
+const CHEST_TOKEN_RE = /(?:^|[/_-\s])(chest|bust|breast|boob|oppai|mune)(?:[/_-\s\d]|$)/i;
+
+const RIGID_GARMENT_DETAIL_RE =
+	/(?:^|[/_-\s])(name|nametag|badge|pin|brooch|button|buckle|glasses|glass|hat|cap|helmet|beret|crown|halo|p_acc|d_acc|b_acc|acc\d*|root_acc)(?:[/_-\s\d]|$)/i;
+
 const SECONDARY_TOKEN_RE =
-	/(?:^|[/_-\s])(hair|bang|pony|twin|braid|ahoge|curl|lock|strand|skirt|frill|lace|dress|cloth|hem|coat|cape|cloak|mantle|jacket|ribbon|bow|tie|scarf|muffler|belt|sash|apron|sleeve|cuff|wing|feather|tail|ear|cat_?ear|bunny|veil|pendant|charm|tassel|chain|strap|cord|chest|bust|breast|boob|oppai|mune|acc\d*|root_acc|root_wing|physics|spring|jiggle|dangle)/i;
+	/(?:^|[/_-\s])(hair|bang|pony|twin|braid|ahoge|curl|lock|strand|skirt|frill|lace|dress|cloth|clothes|hem|coat|cape|cloak|mantle|jacket|ribbon|bow|tie|necktie|scarf|muffler|belt|sash|apron|sleeve|cuff|wing|feather|tail|ear|cat_?ear|bunny|veil|pendant|charm|tassel|chain|strap|cord|chest|bust|breast|boob|oppai|mune|acc\d*|root_acc|root_wing|physics|spring|jiggle|dangle)/i;
 
 const NUMBERED_SECONDARY_LEAF_RE = /^bone_?\d{2,3}(?:_[lr])?$/i;
 
@@ -81,6 +86,34 @@ export function canonicalBoneKey(path: string): string {
 }
 
 /**
+ * Detects whether a bone path is a core 3ds Max Biped skeleton bone
+ * (`Bip001`, `Pelvis`, `Spine`, `Neck`, `Head`, limbs, hands, fingers, feet, toes, `Prop1/2`).
+ */
+export function isCoreBipedBone(path: string): boolean {
+	const leaf = getLeaf(path.trim());
+	if (!leaf) return false;
+	return CORE_BIPED_LEAF_RE.test(normalizeBipedTokens(leaf));
+}
+
+/**
+ * Detects whether a bone path belongs to the face / eyes / mouth / brow rig.
+ */
+export function isFaceBone(path: string): boolean {
+	const leaf = getLeaf(path.trim());
+	if (!leaf) return false;
+	return FACE_LEAF_RE.test(leaf);
+}
+
+/**
+ * Detects whether a bone path is a chest / bust deformation bone.
+ */
+export function isChestBone(path: string): boolean {
+	const leaf = getLeaf(path.trim());
+	if (!leaf) return false;
+	return CHEST_TOKEN_RE.test(leaf);
+}
+
+/**
  * Detects whether a bone path refers to a hips/pelvis root-motion bone.
  */
 export function isHipsBone(path: string, hipsPath?: string | null): boolean {
@@ -127,11 +160,21 @@ export function isSecondarySpringBone(path: string): boolean {
 	// Never simulate weapon bones or anything inside Prop1 / weapon hierarchy
 	if (isWeaponBone(trimmed)) return false;
 
-	// Explicit secondary keyword match on leaf or parent chain (excluding generic root_acc wrapper itself)
-	if (SECONDARY_TOKEN_RE.test(leaf)) return true;
+	// Never simulate chest/bust bones or rigid badges/stowed props/hats as dangling cloth
+	if (CHEST_TOKEN_RE.test(leaf)) return false;
+	if (RIGID_GARMENT_DETAIL_RE.test(leaf)) return false;
 
+	// Never simulate bones inside stowed prop/accessory subtrees (e.g. P_acc_01/D_acc_01/B_acc_03)
 	const segments = trimmed.split("/");
 	for (let i = 0; i < segments.length - 1; i++) {
+		if (RIGID_GARMENT_DETAIL_RE.test(segments[i])) return false;
+	}
+
+	// Explicit secondary keyword match on leaf or parent chain (excluding chest parents)
+	if (SECONDARY_TOKEN_RE.test(leaf)) return true;
+
+	for (let i = 0; i < segments.length - 1; i++) {
+		if (CHEST_TOKEN_RE.test(segments[i])) continue;
 		if (SECONDARY_TOKEN_RE.test(segments[i])) return true;
 	}
 
@@ -168,8 +211,10 @@ export function classifyBodyRegion(path: string): BodyRegion | "secondary" {
 	// 2. Weapon mount and weapon sub-bones
 	if (isWeaponBone(trimmed)) return "weapon";
 
-	// 3. Dynamic secondary bones (hair, skirt, wings, ribbons, accessories)
-	if (isSecondarySpringBone(trimmed)) return "secondary";
+	// 3. Dynamic secondary bones (hair, skirt, wings, ribbons, chest, accessories)
+	if (isSecondarySpringBone(trimmed) || CHEST_TOKEN_RE.test(leaf) || RIGID_GARMENT_DETAIL_RE.test(leaf)) {
+		return "secondary";
+	}
 
 	// 4. Core head / neck
 	if (
