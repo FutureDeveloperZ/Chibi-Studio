@@ -136,6 +136,37 @@ export function ClipPicker({ defaultOpen = false }: ClipPickerProps) {
 	const isRetargeted = slot.actor !== slot.motion;
 
 	const playSingleClip = (clipName: string) => {
+		const st = useStudioStore.getState();
+		if (st.director.drawerOpen) {
+			const slotCues = st.director.danceCues.filter((c) => c.slotId === slot.id);
+			const endOfLast = slotCues.reduce(
+				(max, c) => Math.max(max, c.startSec + c.durationSec),
+				0,
+			);
+			const startSec =
+				slotCues.length > 0
+					? Number(endOfLast.toFixed(2))
+					: st.timeline.playing
+						? 0
+						: Number(Math.max(0, st.timeline.time).toFixed(2));
+			const meta = slotRuntime?.clipMeta[clipName] ?? motionVariant?.clips[clipName];
+			const dur = Number(Math.max(0.3, meta?.duration ?? 1.5).toFixed(2));
+			st.addDirectorDanceCue({
+				slotId: slot.id,
+				startSec,
+				durationSec: dur,
+				motionId: slot.motion,
+				clip: clipName,
+				label: clipName,
+				speed: 1,
+				offsetSec: 0,
+				loop: Boolean(meta?.loop),
+				blendSec: 0.15,
+			});
+			st.seekTimeline(startSec);
+			updateTimeline({ playing: true });
+			return;
+		}
 		setSlotClip(slot.id, clipName, []);
 		updateTimeline({ chainSequence: false, playing: true });
 	};

@@ -244,6 +244,43 @@ export function MotionBrowser() {
 	const isRetargeted = activeSlot.actor !== activeSlot.motion;
 
 	const applyMotion = (donorId: string, clipName: string, chain?: string[]) => {
+		const st = useStudioStore.getState();
+		if (st.director.drawerOpen) {
+			const slotCues = st.director.danceCues.filter((c) => c.slotId === activeSlot.id);
+			const endOfLast = slotCues.reduce(
+				(max, c) => Math.max(max, c.startSec + c.durationSec),
+				0,
+			);
+			const startSec =
+				slotCues.length > 0
+					? Number(endOfLast.toFixed(2))
+					: st.timeline.playing
+						? 0
+						: Number(Math.max(0, st.timeline.time).toFixed(2));
+			const donor = st.variantMap[donorId];
+			const clipsToAdd = chain && chain.length > 1 ? chain : [clipName];
+			let cursor = startSec;
+			for (const cName of clipsToAdd) {
+				const meta = donor?.clips[cName];
+				const dur = Number(Math.max(0.3, meta?.duration ?? 1.5).toFixed(2));
+				st.addDirectorDanceCue({
+					slotId: activeSlot.id,
+					startSec: Number(cursor.toFixed(2)),
+					durationSec: dur,
+					motionId: donorId,
+					clip: cName,
+					label: donor ? `${donor.baseName || donor.name}: ${cName}` : cName,
+					speed: 1,
+					offsetSec: 0,
+					loop: Boolean(meta?.loop),
+					blendSec: 0.15,
+				});
+				cursor += dur;
+			}
+			st.seekTimeline(startSec);
+			updateTimeline({ playing: true });
+			return;
+		}
 		setSlotMotion(activeSlot.id, donorId, clipName);
 		if (chain && chain.length > 1) {
 			setSlotClip(activeSlot.id, chain[0], chain);

@@ -825,13 +825,18 @@ export class SceneManager {
 				this.loadActorForSlot(managed, slot.actor, state);
 			}
 
-			// Cross-character motion pack OR custom dance load check (honors active Director cue if pinned)
+			// Cross-character motion pack OR custom dance load check (honors Director cues; returns to native idle in gaps)
+			const hasSlotCues = state.director.danceCues.some((c) => c.slotId === slot.id);
 			const cueNow = evaluateDirectorForSlot(
 				slot.id,
 				state.director,
 				state.timeline.time,
 			).activeCue;
-			const targetMotionId = cueNow ? cueNow.motionId : slot.motion;
+			const targetMotionId = cueNow
+				? cueNow.motionId
+				: hasSlotCues
+					? slot.actor
+					: slot.motion;
 
 			const desiredMotionKey =
 				isCustomDanceId(targetMotionId)
@@ -1172,6 +1177,7 @@ export class SceneManager {
 
 		const d = state.director;
 		const dirEndSig = [
+			d.drawerOpen ? 1 : 0,
 			d.durationSec ?? "auto",
 			...d.danceCues.map((c) => `${c.startSec + c.durationSec}`),
 			...Object.values(d.slotKeyframes).flatMap((l) => l.map((k) => k.t)),
@@ -1344,8 +1350,10 @@ export class SceneManager {
 			// Restore spring overrides before fresh clip sampling
 			managed.spring?.restoreBasePose();
 
-			// Director choreography cue resolution
+			// Director choreography cue resolution (in empty gaps on a track with cues, return cleanly to native idle)
+			const hasSlotCues = state.director.danceCues.some((c) => c.slotId === slot.id);
 			const dirEval = evaluateDirectorForSlot(slot.id, state.director, globalTime);
+			const inDirectorGap = hasSlotCues && !dirEval.activeCue;
 			const effectiveTime = dirEval.activeCue ? dirEval.cueLocalTime : globalTime;
 
 			// Wrap time cleanly for secondary slots & non-looping director cues
@@ -1355,14 +1363,14 @@ export class SceneManager {
 				slotTime = dirEval.cueLoop
 					? effectiveTime % Math.max(slotDur, 1 / 30)
 					: Math.min(effectiveTime, slotDur);
-			} else if (slot.id !== state.activeId && slotDur > 0) {
+			} else if ((inDirectorGap || slot.id !== state.activeId) && slotDur > 0) {
 				slotTime = state.timeline.loop
 					? effectiveTime % Math.max(slotDur, 1 / 30)
 					: Math.min(effectiveTime, slotDur);
 			}
 
 			// Determine timeScale (walk cadence OR beat-sync tempo lock for custom dances)
-			const activeDance = managed.animator.getCustomDance();
+			const activeDance = inDirectorGap ? null : managed.animator.getCustomDance();
 			const useAutoGait = walkSample.active && slot.walkPath.autoGait;
 			let timeScale = 1;
 			if (useAutoGait) {
@@ -1372,18 +1380,31 @@ export class SceneManager {
 			}
 
 			// Reset spring physics cleanly whenever clip/motion/facing/mirror changes
-			const directorClipOverride =
-				!useAutoGait && dirEval.activeCue && !isCustomDanceId(dirEval.activeCue.motionId)
-					? dirEval.activeCue.clip
-					: undefined;
+			let directorClipOverride: string | undefined;
+			if (!useAutoGait) {
+				if (dirEval.activeCue && !isCustomDanceId(dirEval.activeCue.motionId)) {
+					directorClipOverride = dirEval.activeCue.clip;
+				} else if (inDirectorGap) {
+					const actorClips = managed.instance.pack
+						? Object.keys(managed.instance.pack.hdr.clips)
+						: managed.instance.glbAnimations.map((c) => c.name);
+					directorClipOverride =
+						pickDefaultIdleClip(slot.actor, actorClips) || actorClips[0] || "idle";
+				}
+			}
 			const resolvedClipOverride = useAutoGait
 				? walkSample.recommendedClip
 				: directorClipOverride;
-			const clipKey = `${dirEval.activeCue?.motionId ?? slot.motion}|${resolvedClipOverride ?? slot.clip}|${slot.clipChain.join(",")}|${slot.rig.alignFront}|${slot.rig.mirror ? 1 : 0}`;
+			const effectiveMotionId = dirEval.activeCue
+				? dirEval.activeCue.motionId
+				: inDirectorGap
+					? slot.actor
+					: slot.motion;
+			const clipKey = `${effectiveMotionId}|${resolvedClipOverride ?? slot.clip}|${slot.clipChain.join(",")}|${slot.rig.alignFront}|${slot.rig.mirror ? 1 : 0}`;
 			const clipChanged = managed.lastClipKey !== clipKey;
 			managed.lastClipKey = clipKey;
 
-			const isCross = slot.motion !== slot.actor || Boolean(activeDance);
+			const isCross = effectiveMotionId !== slot.actor || Boolean(activeDance);
 			const evalDt = clipChanged || warmupPhysics ? 0 : dtSec;
 			const lookAtWorld = this.resolveLookAtWorld(slot);
 

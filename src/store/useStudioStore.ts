@@ -1273,16 +1273,29 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 		})),
 
 	setDirectorDrawerOpen: (drawerOpen) =>
-		set((s) => ({
-			director: {
-				...s.director,
-				drawerOpen,
-				durationSec:
-					drawerOpen && s.director.durationSec === null && s.timeline.duration < 8
-						? 20
-						: s.director.durationSec,
-			},
-		})),
+		set((s) => {
+			const hasAny =
+				s.director.danceCues.length > 0 ||
+				s.director.cameraKeyframes.length > 0 ||
+				s.director.stageKeyframes.length > 0 ||
+				s.director.fxKeyframes.length > 0 ||
+				s.director.markers.length > 0 ||
+				Object.values(s.director.slotKeyframes).some((l) => l.length > 0) ||
+				Object.values(s.director.propKeyframes).some((l) => l.length > 0);
+			return {
+				director: {
+					...s.director,
+					drawerOpen,
+					durationSec: drawerOpen
+						? s.director.durationSec === null && s.timeline.duration < 8
+							? 20
+							: s.director.durationSec
+						: hasAny
+							? s.director.durationSec
+							: null,
+				},
+			};
+		}),
 
 	updateDirector: (patch) =>
 		set((s) => ({ director: { ...s.director, ...patch } })),

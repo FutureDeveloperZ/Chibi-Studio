@@ -449,7 +449,12 @@ export function computeDirectorDuration(
 ): number {
 	let duration = Math.max(baseClipDuration, 1 / 30);
 
-	if (director.durationSec !== null && Number.isFinite(director.durationSec) && director.durationSec > 0.2) {
+	if (
+		(director.drawerOpen || hasDirectorContent(director)) &&
+		director.durationSec !== null &&
+		Number.isFinite(director.durationSec) &&
+		director.durationSec > 0.2
+	) {
 		duration = Math.max(duration, director.durationSec);
 	}
 

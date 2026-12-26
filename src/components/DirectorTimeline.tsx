@@ -156,7 +156,7 @@ export function DirectorTimeline() {
 	const [viewMode, setViewMode] = useState<"timeline" | "curves">("timeline");
 	const [pps, setPps] = useState(56);
 	const [scrollLeftSec, setScrollLeftSec] = useState(0);
-	const [laneViewportWidth, setLaneViewportWidth] = useState(800);
+	const [laneViewportWidth, setLaneViewportWidth] = useState(0);
 	const [expandedSlots, setExpandedSlots] = useState<Record<number, boolean>>({});
 	const [selection, setSelection] = useState<DirectorSelection>(null);
 	const [focusedTrack, setFocusedTrack] = useState<ActiveTrackTarget>({

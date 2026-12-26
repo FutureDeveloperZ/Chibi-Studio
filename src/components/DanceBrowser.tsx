@@ -119,7 +119,6 @@ export function DanceBrowser() {
 				loop: true,
 				blendSec: 0.2,
 			});
-			setSlotMotion(activeSlot.id, dance.id, dance.name);
 			st.seekTimeline(startSec);
 			updateTimeline({ playing: true });
 			return;
