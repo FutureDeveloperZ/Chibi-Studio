@@ -1,0 +1,56 @@
+vite.config.ts
+  s_9eec115fdd4bd9::t_56e448f4f0cce9 5-24,40-42,45
+src/components/CommunityDanceLibrary.tsx
+  s_9eec115fdd4bd9::t_318bd100db3300 1-358
+src/engine/StageManager.ts
+  s_9eec115fdd4bd9::t_d9d6a4ef56bfe4 8-13,94-232,743-744,747-764,782,811-812,817-823,827-832,847-853,857-933,963-971,981,984-989,994-1197,1208-1209,1214-1232,1234-1235,1238,1253-1256,1260-1273,1278-1281,1284-1293
+  s_9eec115fdd4bd9::t_97ae95a4c3f3d5 1294
+src/components/DanceBrowser.tsx
+  s_9eec115fdd4bd9::t_fd639b4b89cb23 22,462-467
+  s_9eec115fdd4bd9::t_644b3731e22a46 468
+src/components/CommunityStageLibrary.tsx
+  s_9eec115fdd4bd9::t_0219f410fd3336 1-295
+src/engine/SceneManager.ts
+  s_9eec115fdd4bd9::t_de964074b51c13 552-559
+  s_ec49e554fbcbc9::t_c271f31eb410b1 519,1598
+src/components/GalleryBrowser.tsx
+  s_9eec115fdd4bd9::t_3130f1d57b7785 18,495-496
+  s_9eec115fdd4bd9::t_d0f17e4c8d5578 497
+src/services/chibiLibrary.ts
+  s_9eec115fdd4bd9::t_70698a9c475b01 1-306
+  s_ec49e554fbcbc9::t_aedbfec2b27291 307-353
+nginx.conf
+  s_9eec115fdd4bd9::t_56e448f4f0cce9 57-77
+src/engine/DanceRetargeter.ts
+  s_9eec115fdd4bd9::t_a6c074108dff97 274,881-895,913-918,932-933
+  s_ec49e554fbcbc9::t_75bb6d9002edbe 205
+src/types/studio.ts
+  s_9eec115fdd4bd9::t_d9d6a4ef56bfe4 153-159
+  s_ec49e554fbcbc9::t_49bb74024c0792 182-184
+src/components/Viewport3D.tsx
+  s_ec49e554fbcbc9::t_caf9106a476955 49-50,415-463
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "6972d994d8dc825ed454b512d1f43c2ce00e53d9",
+  "prompts": {},
+  "sessions": {
+    "s_9eec115fdd4bd9": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d4d0c3135ffeD5TieR4l8OogM8",
+        "model": "deepseek-v4.1-flash-free"
+      },
+      "human_author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    },
+    "s_ec49e554fbcbc9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b2ff-d60f-7743-8145-919367a14629",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    }
+  }
+}
