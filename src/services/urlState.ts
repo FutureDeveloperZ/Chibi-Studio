@@ -1,3 +1,4 @@
+import { isBuiltInStage3DId } from "../engine/StageManager";
 import {
 	createDefaultRuntime,
 	createDefaultSlot,
@@ -20,6 +21,7 @@ const VALID_BACKGROUNDS = new Set<StageBackground>([
 	"solid",
 	"chroma",
 	"gallery",
+	"stage3d",
 ]);
 
 function roundCoord(n: number): string {
@@ -45,7 +47,7 @@ function parseVec3(raw: string | undefined, fallback: Vec3 = [0, 0, 0]): Vec3 {
 }
 
 function isShareableVariantId(id: string): boolean {
-	return Boolean(id) && !id.startsWith("local:");
+	return Boolean(id) && !id.startsWith("local:") && !id.startsWith("dance:user:");
 }
 
 function encodeSlotToken(slot: Slot): string {
@@ -121,6 +123,9 @@ export function buildShareUrl(): string {
 	if (stage.background === "gallery" && stage.galleryUrl) {
 		params.set("gallery", stage.galleryUrl);
 	}
+	if (stage.background === "stage3d" && isBuiltInStage3DId(stage.stage3d.activeId)) {
+		params.set("stage3d", stage.stage3d.activeId);
+	}
 	params.set("outline", stage.outline ? "1" : "0");
 
 	if (Number.isFinite(timeline.time) && timeline.time > 0.005) {
@@ -148,6 +153,7 @@ export function applyUrlStateToStore(): boolean {
 		"bg",
 		"bgColor",
 		"gallery",
+		"stage3d",
 		"outline",
 		"t",
 	];
@@ -202,6 +208,17 @@ export function applyUrlStateToStore(): boolean {
 	const rawGallery = params.get("gallery")?.trim();
 	if (rawGallery && /^https?:\/\//i.test(rawGallery)) {
 		stagePatch.galleryUrl = rawGallery;
+	}
+
+	const rawStage3d = params.get("stage3d")?.trim();
+	const currentStage3d = useStudioStore.getState().stage.stage3d;
+	if (rawStage3d && isBuiltInStage3DId(rawStage3d)) {
+		stagePatch.background = "stage3d";
+		stagePatch.stage3d = {
+			...currentStage3d,
+			activeId: rawStage3d,
+			status: "loading",
+		};
 	}
 
 	const rawOutline = params.get("outline");

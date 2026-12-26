@@ -8,6 +8,7 @@ import { RightInspector } from "./components/RightInspector";
 import { TimelineDock } from "./components/TimelineDock";
 import { TopBar } from "./components/TopBar";
 import { Viewport3D } from "./components/Viewport3D";
+import { detectTrackBpm } from "./services/beatSync";
 import { fetchNkasCatalog } from "./services/nkasCatalog";
 import { applyUrlStateToStore } from "./services/urlState";
 import { jukeboxStreamUrl, useAudioStore } from "./store/useAudioStore";
@@ -28,6 +29,19 @@ export function App() {
 	const theme = useStudioStore((s) => s.theme);
 	const ui = useStudioStore((s) => s.ui);
 	const stageBackground = useStudioStore((s) => s.stage.background);
+	const beatSyncEnabled = useStudioStore((s) => s.beatSync.enabled);
+	const beatSyncTrackKey = useStudioStore((s) => s.beatSync.activeTrackKey);
+	const fxBeatReactive = useStudioStore((s) => s.stage.fx.beatReactive);
+	const hasAnyFx = useStudioStore(
+		(s) =>
+			s.stage.fx.spotlights ||
+			s.stage.fx.lasers ||
+			s.stage.fx.equalizer ||
+			s.stage.fx.beatRings ||
+			s.stage.fx.ledFloor ||
+			s.stage.fx.discoBall ||
+			s.stage.fx.particles !== "off",
+	);
 
 	const activeTrack = useAudioStore((s) => s.activeTrack);
 	const bgmPlaying = useAudioStore((s) => s.playing);
@@ -84,6 +98,7 @@ export function App() {
 			if (e.key === "Escape") {
 				state.setGizmo("off");
 				state.setPickupMode(false);
+				state.setWalkDrawMode(false);
 				return;
 			}
 
@@ -229,6 +244,40 @@ export function App() {
 			el.pause();
 		}
 	}, [activeTrack, bgmPlaying, setAudioPlaying]);
+
+	// Auto-detect BPM for active NKAS Jukebox track when Beat Sync or Beat-Reactive FX is on
+	useEffect(() => {
+		if (!activeTrack) return;
+		if (!beatSyncEnabled && !(fxBeatReactive && hasAnyFx)) return;
+		if (beatSyncTrackKey === activeTrack.bgm) return;
+
+		let cancelled = false;
+		const trackKey = activeTrack.bgm;
+		useStudioStore.getState().updateBeatSync({
+			detecting: true,
+			activeTrackKey: trackKey,
+		});
+
+		void detectTrackBpm(trackKey, jukeboxStreamUrl(trackKey)).then((res) => {
+			if (cancelled) return;
+			const st = useStudioStore.getState();
+			if (res) {
+				st.updateBeatSync({
+					detecting: false,
+					sourceBpm: res.bpm,
+					offsetSec: res.offsetSec,
+					confidence: res.confidence,
+					activeTrackKey: trackKey,
+				});
+			} else {
+				st.updateBeatSync({ detecting: false });
+			}
+		});
+
+		return () => {
+			cancelled = true;
+		};
+	}, [activeTrack, beatSyncEnabled, beatSyncTrackKey, fxBeatReactive, hasAnyFx]);
 
 	return (
 		<div className="redesign" data-theme={theme}>

@@ -1,5 +1,5 @@
 export type SiteTheme = "black" | "light";
-export type LeftMode = "characters" | "motions" | "lineup" | "props" | "gallery";
+export type LeftMode = "characters" | "motions" | "dances" | "lineup" | "props" | "gallery";
 export type RightTab = "adjust" | "stage" | "export";
 export type GizmoMode = "off" | "move" | "rotate" | "scale";
 export type CameraPreset =
@@ -17,7 +17,27 @@ export type StageBackground =
 	| "transparent"
 	| "solid"
 	| "chroma"
-	| "gallery";
+	| "gallery"
+	| "stage3d";
+export type LookAtTarget = "off" | "camera" | number;
+export type WalkPathLoopMode = "loop" | "pingpong" | "once";
+export type DanceFormat = "builtin" | "vmd" | "bvh" | "fbx" | "glb";
+export type BuiltInStage3DId =
+	| "ark-concert"
+	| "outpost-deck"
+	| "starlight-rooftop"
+	| "cyber-dome";
+export type StageParticleMode = "off" | "sparkles" | "snow" | "confetti" | "hearts";
+export type CameraMotionMode =
+	| "off"
+	| "orbit"
+	| "sway"
+	| "crane"
+	| "spiral"
+	| "breathe"
+	| "path";
+export type CameraShakeMode = "off" | "handheld" | "beatKick" | "quake";
+export type CameraTrackMode = "off" | "aim" | "ride";
 export type BodyRegion =
 	| "head"
 	| "face"
@@ -61,11 +81,149 @@ export interface RigSettings {
 	mirror: boolean;
 	offset: Vec3;
 	armSpread: number; // 0..30 deg
+	lookAt: LookAtTarget;
+	lookAtStrength: number; // 0..100
 	regions: Record<BodyRegion, RegionSource>;
 	secondaryClip: string;
 	spring: SpringSettings;
 	overrides: Record<string, BoneOverride>;
 	selectedBone: string | null;
+}
+
+export interface WalkPathConfig {
+	enabled: boolean;
+	waypoints: Vec3[]; // world-space control points (snapped to stage ground Y)
+	speed: number; // m/s (0.3 .. 4.0)
+	autoGait: boolean; // auto switch/blend walk vs run & match cadence to ground speed
+	facePath: boolean; // smoothly turn to face path tangent
+	loopMode: WalkPathLoopMode;
+	footIk: boolean; // 2-bone analytical leg IK grounding on slopes/stages
+}
+
+export interface CustomDanceEntry {
+	id: string; // "dance:builtin:<slug>" or "dance:user:<hash>"
+	name: string;
+	category: "builtin" | "imported";
+	format: DanceFormat;
+	bpm: number;
+	duration: number;
+	tags: string[];
+	energy: number; // 0..1
+	bytes?: number;
+	createdAt?: number;
+}
+
+export interface BeatSyncState {
+	enabled: boolean;
+	sourceBpm: number | null;
+	manualBpm: number;
+	offsetSec: number;
+	confidence: number;
+	detecting: boolean;
+	activeTrackKey: string | null;
+}
+
+export interface Stage3DSpawn {
+	id: string;
+	name: string;
+	pos: Vec3;
+	facingDeg: number;
+	cameraMaxDist?: number;
+}
+
+export interface Stage3DPackMeta {
+	schemaVersion: 1;
+	id: string;
+	name: string;
+	game?: string;
+	credit?: string;
+	glb: string;
+	scale?: number;
+	spawns?: Stage3DSpawn[];
+	bounds?: { walkRadius?: number; ceilingY?: number; far?: number };
+	lighting?: {
+		mode?: "unlit" | "baked" | "pbr";
+		night?: boolean;
+		exposure?: number;
+		characterTint?: Vec3;
+		sunDir?: Vec3;
+		ambient?: Vec3;
+	};
+	fog?: { enabled?: boolean; color?: string; near?: number; far?: number };
+	skybox?: { type?: "equirect" | "glb-node" | "none"; file?: string; node?: string };
+	grounding?: { walkableNames?: string[]; ignoreNames?: string[]; maxSlopeDeg?: number };
+}
+
+export interface CustomStage3DEntry {
+	id: string; // "stage3d:user:<hash>"
+	name: string;
+	game: string;
+	format: "glb" | "fbx" | "obj" | "pack";
+	bytes: number;
+	createdAt: number;
+	meta?: Stage3DPackMeta;
+}
+
+export interface Stage3DSettings {
+	activeId: string | null; // BuiltInStage3DId | "stage3d:user:<hash>" | null
+	scale: number;
+	floorOffset: number;
+	rotationY: number;
+	exposure: number;
+	fogEnabled: boolean;
+	fogColor: string;
+	fogDensity: number; // 0..100
+	activeSpawnId: string | null;
+	status: "idle" | "loading" | "ready" | "error";
+	error?: string;
+}
+
+export interface StageFxSettings {
+	spotlights: boolean;
+	lasers: boolean;
+	equalizer: boolean;
+	beatRings: boolean;
+	ledFloor: boolean;
+	discoBall: boolean;
+	particles: StageParticleMode;
+	intensity: number; // 0..100
+	beatReactive: boolean;
+}
+
+export interface CameraPathKeyframe {
+	id: string;
+	label: string;
+	t: number; // normalized 0..1 along timeline duration
+	position: Vec3;
+	target: Vec3;
+	fov: number;
+}
+
+export interface CameraRigSettings {
+	motion: CameraMotionMode;
+	motionSpeed: number; // 0.1 .. 3.0
+	shake: CameraShakeMode;
+	shakeIntensity: number; // 0..100
+	trackMode: CameraTrackMode;
+	trackBone: "body" | "head" | "hips";
+	keepSize: boolean;
+	pathKeyframes: CameraPathKeyframe[];
+}
+
+export interface DirectorDanceCue {
+	id: string;
+	slotId: number;
+	startSec: number;
+	durationSec: number;
+	motionId: string; // NKAS variantId or "dance:..."
+	clip: string;
+	blendSec: number;
+}
+
+export interface DirectorState {
+	/** Hidden by default — optional collapsible cue summary drawer on TimelineDock */
+	drawerOpen: boolean;
+	danceCues: DirectorDanceCue[];
 }
 
 export interface PartSwapConfig {
@@ -89,6 +247,7 @@ export interface Slot {
 	weapon: PartSwapConfig;
 	accessory: PartSwapConfig;
 	rig: RigSettings;
+	walkPath: WalkPathConfig;
 	locked: boolean;
 }
 
@@ -230,6 +389,9 @@ export interface StageSettings {
 	galleryLabel: string | null;
 	floorGrid: boolean;
 	shadow: boolean;
+	stage3d: Stage3DSettings;
+	fx: StageFxSettings;
+	cameraRig: CameraRigSettings;
 }
 
 export interface TimelineState {
@@ -305,4 +467,5 @@ export interface CaptureFrameCallbacks {
 	getViewportCanvas: () => HTMLCanvasElement | null;
 	fitCrop: () => void;
 	applyCameraPreset: (preset: CameraPreset) => void;
+	getCameraSnapshot?: () => { position: Vec3; target: Vec3; fov: number } | null;
 }

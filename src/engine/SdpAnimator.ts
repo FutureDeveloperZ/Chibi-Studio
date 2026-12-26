@@ -5,6 +5,11 @@ import type { LoadedSdpPack, ParsedChibiInstance, SdpClipEntry } from "../types/
 import type { Slot } from "../types/studio";
 import { type BodyColliders, ColliderGroup } from "./BodyColliders";
 import {
+	evaluateRetargetedDance,
+	type RetargetedDanceClip,
+} from "./DanceRetargeter";
+import { groundSlotFeet } from "./FootIK";
+import {
 	canonicalBoneKey,
 	classifyBodyRegion,
 	isFaceBone,
@@ -12,6 +17,14 @@ import {
 	mirrorBonePath,
 	resolveMixerRegion,
 } from "./canonicalBones";
+
+export interface SdpEvaluateOptions {
+	clipOverride?: string;
+	timeScale?: number;
+	lookAtWorld?: THREE.Vector3 | null;
+	groundAt?: (x: number, z: number, maxY?: number) => number;
+	footIk?: boolean;
+}
 
 const DEG2RAD = Math.PI / 180;
 const ROLL_DELTA_CANON_RE = /^bip001 [lr] (?:toe\d*|finger\d+)$/;
@@ -229,6 +242,7 @@ export class SdpAnimator {
 	private readonly instance: ParsedChibiInstance;
 	private readonly colliders: BodyColliders | null;
 	private motionPack: LoadedSdpPack | null;
+	private customDance: RetargetedDanceClip | null = null;
 
 	private readonly targetBoneSet: Set<string>;
 	private readonly targetCanonToPath = new Map<string, string>();
@@ -365,6 +379,16 @@ export class SdpAnimator {
 		return this.motionPack;
 	}
 
+	setCustomDance(clip: RetargetedDanceClip | null): void {
+		if (this.customDance === clip) return;
+		this.customDance = clip;
+		this.resetClearanceHistory();
+	}
+
+	getCustomDance(): RetargetedDanceClip | null {
+		return this.customDance;
+	}
+
 	getAvailableClips(): string[] {
 		if (this.motionPack) {
 			return Object.keys(this.motionPack.hdr.clips);
@@ -410,6 +434,9 @@ export class SdpAnimator {
 	}
 
 	getTotalDuration(slot: Slot, chainSequence: boolean): number {
+		if (this.customDance) {
+			return Math.max(this.customDance.duration, 1 / 30);
+		}
 		const seq = this.resolveClipSequence(slot, chainSequence);
 		if (seq.length === 0) return 1.2;
 		let total = 0;
@@ -898,9 +925,67 @@ export class SdpAnimator {
 		}
 	}
 
-	applyVisibility(slot: Slot, activeClipName: string | null): void {
+	/**
+	 * Coordinate-system-invariant head look-at toward a world-space point (camera or
+	 * another squad member's head), with smooth behind-back relaxation and chibi neck clamps.
+	 */
+	private applyHeadLookAt(targetWorld: THREE.Vector3, strengthNorm: number): void {
+		if (strengthNorm <= 1e-3) return;
+		const headPath = this.targetCanonToPath.get("bip001 head");
+		if (!headPath) return;
+		const headNode = this.instance.boneMap[headPath];
+		if (!headNode || !headNode.parent) return;
+
+		this.instance.scene.updateWorldMatrix(true, true);
+		this.v0.setFromMatrixPosition(headNode.matrixWorld);
+		this.vRel.subVectors(targetWorld, this.v0);
+		if (this.vRel.lengthSq() < 1e-4) return;
+		this.vRel.normalize();
+
+		// Character world forward (+Z of slotGroup, since instance.scene rotates GLB -Z by +Math.PI)
+		const facingNode = this.instance.scene.parent ?? this.instance.scene;
+		facingNode.getWorldQuaternion(this.qParentWorld);
+		this.vForward.set(0, 0, 1).applyQuaternion(this.qParentWorld).normalize();
+		this.vSpine.set(0, 1, 0).applyQuaternion(this.qParentWorld).normalize();
+		this.vShoulder.crossVectors(this.vSpine, this.vForward).normalize(); // character +X left
+
+		const localZ = this.vRel.dot(this.vForward);
+		const localX = this.vRel.dot(this.vShoulder);
+		const localY = this.vRel.dot(this.vSpine);
+
+		const rawYaw = Math.atan2(localX, localZ);
+		const horiz = Math.hypot(localX, localZ);
+		const rawPitch = Math.atan2(localY, Math.max(1e-4, horiz));
+
+		// Smooth behind-back falloff so head relaxes back to posed angle when target is behind
+		const absYawDeg = Math.abs(rawYaw) / DEG2RAD;
+		const absPitchDeg = Math.abs(rawPitch) / DEG2RAD;
+		const yawFade = 1 - Math.max(0, Math.min(1, (absYawDeg - 85) / 35));
+		const pitchFade = 1 - Math.max(0, Math.min(1, (absPitchDeg - 45) / 30));
+		const weight = strengthNorm * yawFade * pitchFade;
+		if (weight <= 1e-3) return;
+
+		const clampedYaw = Math.max(-62 * DEG2RAD, Math.min(62 * DEG2RAD, rawYaw)) * weight;
+		const clampedPitch = Math.max(-32 * DEG2RAD, Math.min(32 * DEG2RAD, rawPitch)) * weight;
+
+		// Build world-space yaw (around character up) then pitch (around character left)
+		this.q0.setFromAxisAngle(this.vSpine, clampedYaw);
+		this.q1.setFromAxisAngle(this.vShoulder, -clampedPitch);
+		this.qWorldDelta.copy(this.q0).multiply(this.q1).normalize();
+
+		headNode.parent.getWorldQuaternion(this.qParentWorld);
+		this.qParentInv.copy(this.qParentWorld).invert();
+		this.qOffset
+			.copy(this.qParentInv)
+			.multiply(this.qWorldDelta)
+			.multiply(this.qParentWorld)
+			.normalize();
+		headNode.quaternion.premultiply(this.qOffset).normalize();
+	}
+
+	applyVisibility(slot: Slot, activeClipName: string | null, isCustomDance = false): void {
 		const clipHideSet = new Set<string>();
-		if (activeClipName && this.motionPack) {
+		if (activeClipName && this.motionPack && !isCustomDance) {
 			const clipHide = this.motionPack.hdr.clips[activeClipName]?.hide;
 			if (clipHide) {
 				for (const role of clipHide) clipHideSet.add(role);
@@ -934,6 +1019,9 @@ export class SdpAnimator {
 			const embeddedOverride = slot.embedded[role];
 			if (embeddedOverride !== undefined) {
 				mesh.visible = embeddedOverride;
+			} else if (isCustomDance && isWeaponRole) {
+				// Keep chibis hands-free during custom dances unless user explicitly toggled weapon on
+				mesh.visible = false;
 			} else {
 				mesh.visible = !clipHideSet.has(role);
 			}
@@ -962,65 +1050,151 @@ export class SdpAnimator {
 		slot: Slot,
 		chainSequence: boolean,
 		dtSec = 0,
+		evalOpts?: SdpEvaluateOptions,
 	): ActiveClipResolution | null {
 		this.resetPose();
 		this.animatedBonesOut.clear();
 
-		const resolved = this.resolveActiveClip(globalTime, slot, chainSequence);
+		const timeScale = evalOpts?.timeScale ?? 1;
+		const scaledTime = Math.max(0, globalTime * timeScale);
+		const clipOverride = evalOpts?.clipOverride;
+
+		let resolved: ActiveClipResolution | null = null;
 		let activeEntry: SdpClipEntry | null = null;
 		let isCross = false;
+		let playedCustomDance = false;
 
-		if (this.motionPack && resolved) {
-			const motionClipMap = getClipChannelMap(this.motionPack, resolved.clipName);
-			if (motionClipMap) {
-				activeEntry = motionClipMap.entry;
-				isCross = this.motionPack.variantId !== this.instance.variantId;
-				let hipsScale = 1;
-				if (isCross && slot.rig.rootMode === "ground-scaled") {
-					const srcHips = getPackLookup(this.motionPack).estimatedHipsHeight;
-					if (srcHips > 0.05) {
-						hipsScale = Math.max(
-							0.65,
-							Math.min(1.45, this.actorEstimatedHipsHeight / srcHips),
-						);
-					}
-				}
-
-				const motionMappings = this.getCachedMapping(this.motionPack, slot, true);
-				for (let i = 0; i < motionMappings.length; i++) {
-					const m = motionMappings[i];
-					const ch = motionClipMap.byBoneIdx.get(m.sourceIdx);
-					if (ch?.quat && !ch.quat[0]) {
-						const region = resolveMixerRegion(m.targetPath);
-						if ((slot.rig.regions[region] ?? "motionB") === "motionB") {
-							this.animatedBonesOut.add(m.targetPath);
-						}
-					}
-				}
-				this.applyChannelsFromClip(
-					motionClipMap,
-					resolved.localTime,
-					motionMappings,
-					slot,
-					"motionB",
-					isCross,
-					hipsScale,
-				);
-			}
-		} else if (this.glbMixer && resolved) {
-			const clip = this.instance.glbAnimations.find((c) => c.name === resolved.clipName);
-			if (clip) {
-				if (this.glbActiveClipName !== clip.name) {
-					this.glbMixer.stopAllAction();
-					this.glbActiveAction = this.glbMixer.clipAction(clip);
-					this.glbActiveAction.play();
-					this.glbActiveClipName = clip.name;
-				}
-				this.glbMixer.setTime(resolved.localTime);
+		// Resolve clipOverride fuzzily for locomotion keywords ("walk" / "run" / "idle") on NIKKE packs
+		let resolvedOverrideName: string | null = null;
+		if (clipOverride && this.instance.pack) {
+			const packClips = Object.keys(this.instance.pack.hdr.clips);
+			if (this.instance.pack.hdr.clips[clipOverride]) {
+				resolvedOverrideName = clipOverride;
+			} else if (clipOverride === "run") {
+				resolvedOverrideName =
+					packClips.find((c) => /^run$/i.test(c)) ??
+					packClips.find((c) => /run|dash|sprint/i.test(c)) ??
+					packClips.find((c) => /walk|move/i.test(c)) ??
+					pickDefaultIdleClip(this.instance.variantId, packClips);
+			} else if (clipOverride === "walk") {
+				resolvedOverrideName =
+					packClips.find((c) => /^walk$/i.test(c)) ??
+					packClips.find((c) => /walk|move/i.test(c)) ??
+					packClips.find((c) => /run/i.test(c)) ??
+					pickDefaultIdleClip(this.instance.variantId, packClips);
+			} else if (clipOverride === "idle") {
+				resolvedOverrideName = pickDefaultIdleClip(this.instance.variantId, packClips);
 			}
 		}
 
-		// Secondary Actor A regions (7-region body mixer)
+		if (resolvedOverrideName && this.instance.pack) {
+			// Walk-path auto-gait or Director clip override from actor's own native pack
+			const clipMap = getClipChannelMap(this.instance.pack, resolvedOverrideName);
+			if (clipMap) {
+				activeEntry = clipMap.entry;
+				const dur = Math.max(clipMap.entry.duration, 1 / 30);
+				const localTime = scaledTime % dur;
+				resolved = {
+					clipName: resolvedOverrideName,
+					localTime,
+					clipDuration: dur,
+					totalDuration: dur,
+					sequence: [resolvedOverrideName],
+					clipIndex: 0,
+				};
+				const actorMappings = this.getCachedMapping(this.instance.pack, slot, false);
+				for (let i = 0; i < actorMappings.length; i++) {
+					const m = actorMappings[i];
+					const ch = clipMap.byBoneIdx.get(m.sourceIdx);
+					if (ch?.quat && !ch.quat[0]) {
+						this.animatedBonesOut.add(m.targetPath);
+					}
+				}
+				this.applyChannelsFromClip(
+					clipMap,
+					localTime,
+					actorMappings,
+					slot,
+					"motionB",
+					false,
+					1,
+				);
+			}
+		} else if (this.customDance) {
+			// Built-in or user-imported (.vmd/.fbx/.bvh/.glb) retargeted custom dance
+			playedCustomDance = true;
+			isCross = true;
+			const dur = Math.max(this.customDance.duration, 1 / 30);
+			const localTime = scaledTime % dur;
+			resolved = {
+				clipName: this.customDance.name,
+				localTime,
+				clipDuration: dur,
+				totalDuration: dur,
+				sequence: [this.customDance.name],
+				clipIndex: 0,
+			};
+			evaluateRetargetedDance(
+				this.customDance,
+				localTime,
+				this.instance,
+				slot,
+				this.animatedBonesOut,
+			);
+		} else {
+			resolved = this.resolveActiveClip(scaledTime, slot, chainSequence);
+			if (this.motionPack && resolved) {
+				const motionClipMap = getClipChannelMap(this.motionPack, resolved.clipName);
+				if (motionClipMap) {
+					activeEntry = motionClipMap.entry;
+					isCross = this.motionPack.variantId !== this.instance.variantId;
+					let hipsScale = 1;
+					if (isCross && slot.rig.rootMode === "ground-scaled") {
+						const srcHips = getPackLookup(this.motionPack).estimatedHipsHeight;
+						if (srcHips > 0.05) {
+							hipsScale = Math.max(
+								0.65,
+								Math.min(1.45, this.actorEstimatedHipsHeight / srcHips),
+							);
+						}
+					}
+
+					const motionMappings = this.getCachedMapping(this.motionPack, slot, true);
+					for (let i = 0; i < motionMappings.length; i++) {
+						const m = motionMappings[i];
+						const ch = motionClipMap.byBoneIdx.get(m.sourceIdx);
+						if (ch?.quat && !ch.quat[0]) {
+							const region = resolveMixerRegion(m.targetPath);
+							if ((slot.rig.regions[region] ?? "motionB") === "motionB") {
+								this.animatedBonesOut.add(m.targetPath);
+							}
+						}
+					}
+					this.applyChannelsFromClip(
+						motionClipMap,
+						resolved.localTime,
+						motionMappings,
+						slot,
+						"motionB",
+						isCross,
+						hipsScale,
+					);
+				}
+			} else if (this.glbMixer && resolved) {
+				const clip = this.instance.glbAnimations.find((c) => c.name === resolved!.clipName);
+				if (clip) {
+					if (this.glbActiveClipName !== clip.name) {
+						this.glbMixer.stopAllAction();
+						this.glbActiveAction = this.glbMixer.clipAction(clip);
+						this.glbActiveAction.play();
+						this.glbActiveClipName = clip.name;
+					}
+					this.glbMixer.setTime(resolved.localTime);
+				}
+			}
+		}
+
+		// Secondary Actor A regions (7-region body mixer + live NKAS facial expressions during custom dances)
 		if (this.instance.pack) {
 			let needsActorA = false;
 			const regs = slot.rig.regions;
@@ -1031,7 +1205,7 @@ export class SdpAnimator {
 				}
 			}
 
-			if (needsActorA) {
+			if (needsActorA || (playedCustomDance && regs.face !== "rest")) {
 				const actorClips = Object.keys(this.instance.pack.hdr.clips);
 				const secName = actorClips.includes(slot.rig.secondaryClip)
 					? slot.rig.secondaryClip
@@ -1042,23 +1216,44 @@ export class SdpAnimator {
 						const secDur = Math.max(secClipMap.entry.duration, 1 / 30);
 						const secLocalTime = globalTime % secDur;
 						const actorMappings = this.getCachedMapping(this.instance.pack, slot, false);
-						this.applyChannelsFromClip(
-							secClipMap,
-							secLocalTime,
-							actorMappings,
-							slot,
-							"actorA",
-							false,
-							1,
-						);
+						if (needsActorA) {
+							this.applyChannelsFromClip(
+								secClipMap,
+								secLocalTime,
+								actorMappings,
+								slot,
+								"actorA",
+								false,
+								1,
+							);
+						}
+						if (playedCustomDance && regs.face === "motionB") {
+							// Keep NIKKE blinking & facial expressions alive during custom dances
+							const faceOnlyMappings = actorMappings.filter(
+								(m) => resolveMixerRegion(m.targetPath) === "face",
+							);
+							if (faceOnlyMappings.length > 0) {
+								this.applyChannelsFromClip(
+									secClipMap,
+									secLocalTime,
+									faceOnlyMappings,
+									slot,
+									"motionB",
+									false,
+									1,
+								);
+							}
+						}
 					}
 				}
 			}
 		}
 
 		// Facing alignment (+Math.PI so chibis face standard Three.js +Z forward)
-		const baseYawDeg =
-			slot.rig.alignFront === "clip" && activeEntry?.frontYaw != null
+		// Custom dances are retargeted in pure canonical +Z space, so ignore rifle-stance frontYaw
+		const baseYawDeg = playedCustomDance
+			? 0
+			: slot.rig.alignFront === "clip" && activeEntry?.frontYaw != null
 				? activeEntry.frontYaw
 				: (this.motionPack?.hdr.frontYaw ?? this.instance.frontYaw ?? 0);
 		const effectiveYawDeg = slot.rig.mirror ? -baseYawDeg : baseYawDeg;
@@ -1076,7 +1271,7 @@ export class SdpAnimator {
 			this.applyArmSpread(slot.rig.armSpread);
 		}
 
-		// Automatic torso/chest clearance for cross-character arm animations
+		// Automatic torso/chest clearance for cross-character & custom dance arm animations
 		if (isCross) {
 			this.applyCrossArmClearance(slot, dtSec);
 		} else {
@@ -1086,8 +1281,21 @@ export class SdpAnimator {
 		// Per-bone Euler rotation overrides
 		this.applyBoneOverrides(slot);
 
+		// Head look-at (camera or another squad member) before spring physics so hair responds naturally
+		if (evalOpts?.lookAtWorld && slot.rig.lookAt !== "off") {
+			this.applyHeadLookAt(
+				evalOpts.lookAtWorld,
+				Math.max(0, Math.min(1, (slot.rig.lookAtStrength ?? 85) / 100)),
+			);
+		}
+
+		// Optional 2-bone analytical foot grounding on 3D stages
+		if (evalOpts?.footIk && evalOpts.groundAt) {
+			groundSlotFeet(this.instance, evalOpts.groundAt, 0.85);
+		}
+
 		// Per-clip & slot mesh visibility
-		this.applyVisibility(slot, resolved?.clipName ?? null);
+		this.applyVisibility(slot, resolved?.clipName ?? null, playedCustomDance);
 
 		this.instance.scene.updateWorldMatrix(true, true);
 		return resolved;

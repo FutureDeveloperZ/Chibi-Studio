@@ -5,6 +5,7 @@ import {
 	Dices,
 	Loader2,
 	Lock,
+	Music2,
 	Plus,
 	RotateCcw,
 	Sparkles,
@@ -13,6 +14,7 @@ import {
 	User,
 } from "lucide-react";
 import { useState } from "react";
+import { getBuiltInDanceMeta, isCustomDanceId } from "../engine/BuiltInDances";
 import { createDefaultPartSwap, useStudioStore } from "../store/useStudioStore";
 import type { PartSourceKind, PartSwapConfig } from "../types/studio";
 import { AxisSliders } from "./AxisSliders";
@@ -33,9 +35,23 @@ function PortraitMedallion({
 }) {
 	const variant = useStudioStore((s) => s.variantMap[actorId]);
 	const localModel = useStudioStore((s) => s.localModels[actorId]);
+	const userDances = useStudioStore((s) => s.userDances);
 	const [fallback, setFallback] = useState(false);
 
 	const dim = size === "sm" ? "w-7 h-7" : "w-10 h-10";
+
+	if (isCustomDanceId(actorId)) {
+		const dance =
+			getBuiltInDanceMeta(actorId) ?? userDances.find((d) => d.id === actorId);
+		return (
+			<div
+				className={`${dim} rounded-md border border-[var(--cyan)]/50 bg-[var(--cyan-soft)] grid place-items-center text-[var(--cyan)] shrink-0`}
+				title={dance?.name ?? "Custom Dance"}
+			>
+				<Music2 className={size === "sm" ? "w-3.5 h-3.5" : "w-4 h-4"} />
+			</div>
+		);
+	}
 
 	if (actorId.startsWith("local:")) {
 		return (
@@ -246,6 +262,7 @@ export function CastPanel() {
 	const runtime = useStudioStore((s) => s.runtime);
 	const variantMap = useStudioStore((s) => s.variantMap);
 	const localModels = useStudioStore((s) => s.localModels);
+	const userDances = useStudioStore((s) => s.userDances);
 	const variantsCount = useStudioStore((s) => s.variants.length);
 
 	const setActiveId = useStudioStore((s) => s.setActiveId);
@@ -265,6 +282,13 @@ export function CastPanel() {
 	if (!activeSlot) return null;
 
 	const resolveLabel = (id: string) => {
+		if (isCustomDanceId(id)) {
+			return (
+				getBuiltInDanceMeta(id)?.name ??
+				userDances.find((d) => d.id === id)?.name ??
+				"Custom Dance"
+			);
+		}
 		if (id.startsWith("local:")) return localModels[id]?.name ?? "Local GLB";
 		return variantMap[id]?.name ?? id;
 	};
@@ -455,7 +479,7 @@ export function CastPanel() {
 								</span>
 								{isRetargeting && (
 									<span className="px-1 py-0.2 rounded text-[9px] font-bold uppercase bg-[var(--cyan-soft)] text-[var(--cyan)] border border-[var(--cyan)]/40">
-										Retarget
+										{isCustomDanceId(activeSlot.motion) ? "Dance" : "Retarget"}
 									</span>
 								)}
 							</div>
@@ -483,7 +507,7 @@ export function CastPanel() {
 							className="enikk-btn enikk-btn-sm !text-[11px]"
 							onClick={() => {
 								setTarget("motion");
-								setLeftMode("motions");
+								setLeftMode(isCustomDanceId(activeSlot.motion) ? "dances" : "motions");
 							}}
 						>
 							Pick

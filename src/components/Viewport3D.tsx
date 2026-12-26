@@ -4,10 +4,14 @@ import {
 	FileCode2,
 	Hand,
 	Loader2,
+	Route,
 	Upload,
 } from "lucide-react";
 import { type CSSProperties, type DragEvent, useEffect, useRef, useState } from "react";
+import { getBuiltInDanceMeta, isCustomDanceId } from "../engine/BuiltInDances";
+import { importDanceFile } from "../engine/DanceRetargeter";
 import { SceneManager } from "../engine/SceneManager";
+import { importStage3DFile } from "../engine/StageManager";
 import { useStudioStore } from "../store/useStudioStore";
 import type { PoseExportJson, SceneExportJson } from "../types/studio";
 import { CropOverlay } from "./CropOverlay";
@@ -35,9 +39,12 @@ export function Viewport3D() {
 	const runtime = useStudioStore((s) => s.runtime);
 	const variantMap = useStudioStore((s) => s.variantMap);
 	const localModels = useStudioStore((s) => s.localModels);
+	const userDances = useStudioStore((s) => s.userDances);
 	const uiRight = useStudioStore((s) => s.ui.right);
 	const uiRightOpen = useStudioStore((s) => s.ui.rightOpen);
 	const pickupMode = useStudioStore((s) => s.ui.pickupMode);
+	const walkDrawMode = useStudioStore((s) => s.ui.walkDrawMode);
+	const setWalkDrawMode = useStudioStore((s) => s.setWalkDrawMode);
 	const showViewfinder = useStudioStore((s) => s.exportSettings.showViewfinder);
 
 	const pushNotice = (kind: "ok" | "error", message: string) => {
@@ -117,6 +124,43 @@ export function Viewport3D() {
 		const targetFile = files[0];
 		const lowerName = targetFile.name.toLowerCase();
 
+		if (
+			lowerName.endsWith(".vmd") ||
+			lowerName.endsWith(".bvh") ||
+			(lowerName.endsWith(".fbx") && store.ui.left !== "gallery")
+		) {
+			try {
+				pushNotice("ok", `Importing custom dance "${targetFile.name}"…`);
+				const { meta } = await importDanceFile(targetFile);
+				store.addUserDance(meta);
+				store.setSlotMotion(store.activeId, meta.id, meta.name);
+				store.updateTimeline({ playing: true, time: 0 });
+				pushNotice("ok", `Playing dance "${meta.name}" (${meta.bpm} BPM) on Slot #${store.activeId}`);
+			} catch (err) {
+				pushNotice("error", err instanceof Error ? err.message : `Failed to import "${targetFile.name}"`);
+			}
+			return;
+		}
+
+		if (
+			lowerName.endsWith(".zip") ||
+			lowerName.endsWith(".chibistage") ||
+			lowerName.endsWith(".obj") ||
+			(lowerName.endsWith(".fbx") && store.ui.left === "gallery") ||
+			((lowerName.endsWith(".glb") || lowerName.endsWith(".gltf")) && store.ui.left === "gallery")
+		) {
+			try {
+				pushNotice("ok", `Importing 3D stage "${targetFile.name}"…`);
+				const { meta } = await importStage3DFile(targetFile);
+				store.addUserStage(meta);
+				store.selectStage3D(meta.id);
+				pushNotice("ok", `Loaded 3D stage "${meta.name}" locally in browser`);
+			} catch (err) {
+				pushNotice("error", err instanceof Error ? err.message : `Failed to import "${targetFile.name}"`);
+			}
+			return;
+		}
+
 		if (lowerName.endsWith(".glb") || lowerName.endsWith(".gltf")) {
 			const entry = store.registerLocalModel(targetFile);
 			const mountAsProp = store.ui.left === "props" || e.shiftKey;
@@ -179,15 +223,21 @@ export function Viewport3D() {
 			return;
 		}
 
-		pushNotice("error", "Drop a .glb/.gltf model or an Enikk .json pose/scene file");
+		pushNotice("error", "Drop a .vmd/.fbx/.bvh dance, .glb/.obj/.chibistage 3D stage, model, or Enikk .json");
 	};
 
 	const activeSlot = slots.find((s) => s.id === activeId) ?? slots[0];
 	const activeRuntime = activeSlot ? runtime[activeSlot.id] : undefined;
 	const activeVariant = activeSlot ? variantMap[activeSlot.actor] : undefined;
 	const activeLocal = activeSlot ? localModels[activeSlot.actor] : undefined;
+	const isDanceMotion = activeSlot ? isCustomDanceId(activeSlot.motion) : false;
+	const activeDanceMeta =
+		activeSlot && isDanceMotion
+			? (getBuiltInDanceMeta(activeSlot.motion) ??
+				userDances.find((d) => d.id === activeSlot.motion))
+			: undefined;
 	const motionVariant =
-		activeSlot && activeSlot.motion !== activeSlot.actor
+		activeSlot && !isDanceMotion && activeSlot.motion !== activeSlot.actor
 			? variantMap[activeSlot.motion]
 			: undefined;
 
@@ -248,12 +298,30 @@ export function Viewport3D() {
 						<FileCode2 size={26} className="text-[var(--cyan)]" />
 					</div>
 					<div className="text-[16px] font-bold tracking-[0.04em] uppercase">
-						Drop .GLB / .GLTF or Enikk .JSON
+						Drop Dance, 3D Stage, Model, or JSON
 					</div>
 					<p className="max-w-md text-[12px] text-white/75">
-						Load custom 3D model into active slot (hold <kbd className="rounded bg-white/15 px-1">Shift</kbd> to
-						mount as prop) or import an Enikk Pose / Scene JSON.
+						Drop <kbd className="rounded bg-white/15 px-1">.vmd/.fbx/.bvh</kbd> dances,{" "}
+						<kbd className="rounded bg-white/15 px-1">.chibistage/.zip/.obj</kbd> 3D stages,{" "}
+						<kbd className="rounded bg-white/15 px-1">.glb/.gltf</kbd> models (or stages while in Stage tab), or Enikk JSON.
 					</p>
+				</div>
+			)}
+
+			{/* Walk Path Drawing Mode Banner */}
+			{walkDrawMode && (
+				<div className="pointer-events-auto absolute top-[84px] left-1/2 z-10 flex max-w-[92%] -translate-x-1/2 items-center gap-2 rounded-[6px] border border-[var(--cyan)] bg-[#07151f]/92 px-3 py-1 text-[11px] font-semibold text-[#e0f2fe] shadow-[0_8px_24px_rgb(0_0_0/45%)] backdrop-blur-md">
+					<Route size={14} className="shrink-0 text-[var(--cyan)]" />
+					<span className="truncate">
+						Click &amp; drag floor to draw walk path · Drag nodes · Right-click remove
+					</span>
+					<button
+						type="button"
+						onClick={() => setWalkDrawMode(false)}
+						className="enikk-btn enikk-btn-sm enikk-btn-accent shrink-0 !min-h-[22px] !px-2 !text-[10.5px]"
+					>
+						Done
+					</button>
 				</div>
 			)}
 
@@ -294,8 +362,13 @@ export function Viewport3D() {
 							</span>
 						)}
 						<span className="enikk-mono rounded bg-white/10 px-1.5 py-0.5 text-[10.5px] text-white">
-							{activeSlot.clip || "idle"}
+							{activeDanceMeta ? activeDanceMeta.name : activeSlot.clip || "idle"}
 						</span>
+						{activeDanceMeta && (
+							<span className="truncate text-[10.5px] text-[var(--cyan)]">
+								Dance · {activeDanceMeta.bpm} BPM
+							</span>
+						)}
 						{motionVariant && (
 							<span className="truncate text-[10.5px] text-[var(--cyan)]">
 								Motion: {motionVariant.name}
@@ -356,7 +429,11 @@ export function Viewport3D() {
 
 			{/* Bottom-Right Pointer & Shortcut Hint Strip */}
 			<div className="pointer-events-none absolute right-3 bottom-3 z-10 hidden items-center gap-2 rounded-[4px] border border-white/15 bg-[#0c0e12]/78 px-2.5 py-1 text-[10.5px] text-white/75 backdrop-blur-sm md:flex">
-				{pickupMode ? (
+				{walkDrawMode ? (
+					<span className="font-semibold text-[var(--cyan)]">
+						Draw path on floor · Drag nodes · Right-click delete · Esc finish
+					</span>
+				) : pickupMode ? (
 					<span className="font-semibold text-[var(--accent)]">
 						Drag character to lift · Scroll zoom · Esc exit Pick-Up
 					</span>

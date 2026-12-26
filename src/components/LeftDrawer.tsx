@@ -2,6 +2,7 @@ import {
 	Activity,
 	Image,
 	Layers,
+	Music2,
 	PanelLeftClose,
 	PanelLeftOpen,
 	Swords,
@@ -11,6 +12,7 @@ import { useStudioStore } from "../store/useStudioStore";
 import type { LeftMode } from "../types/studio";
 import { ActorPicker } from "./ActorPicker";
 import { ClipPicker } from "./ClipPicker";
+import { DanceBrowser } from "./DanceBrowser";
 import { GalleryBrowser } from "./GalleryBrowser";
 import { LineupPanel } from "./LineupPanel";
 import { MotionBrowser } from "./MotionBrowser";
@@ -24,6 +26,7 @@ const RAIL_MODES: Array<{
 }> = [
 	{ id: "characters", label: "Chars", Icon: Users },
 	{ id: "motions", label: "Motion", Icon: Activity },
+	{ id: "dances", label: "Dance", Icon: Music2 },
 	{ id: "lineup", label: "Squad", Icon: Layers },
 	{ id: "props", label: "Props", Icon: Swords },
 	{ id: "gallery", label: "Stage", Icon: Image },
@@ -105,6 +108,7 @@ export function LeftDrawer() {
 							</>
 						)}
 						{left === "motions" && <MotionBrowser />}
+						{left === "dances" && <DanceBrowser />}
 						{left === "lineup" && <LineupPanel />}
 						{left === "props" && <PropLibrary />}
 						{left === "gallery" && <GalleryBrowser />}

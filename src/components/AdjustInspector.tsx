@@ -289,6 +289,69 @@ export function AdjustInspector() {
 					</div>
 				</div>
 
+				{/* Head Look-At Tracking */}
+				<div className="flex flex-col gap-1.5 pt-1 border-t border-[var(--line)]">
+					<div className="flex items-center justify-between">
+						<span className="text-[10.5px] font-bold uppercase tracking-[0.07em] text-[var(--muted)]">
+							Head Look-At
+						</span>
+						{rig.lookAt !== "off" && (
+							<span className="enikk-mono text-[10px] text-[var(--cyan)]">
+								{rig.lookAtStrength}%
+							</span>
+						)}
+					</div>
+					<div className="flex flex-wrap gap-1">
+						<button
+							type="button"
+							onClick={() => updateSlotRig(activeSlot.id, { lookAt: "off" })}
+							className={`enikk-btn enikk-btn-sm !min-h-[24px] !px-2 !text-[10.5px] ${
+								rig.lookAt === "off" ? "enikk-btn-cyan" : ""
+							}`}
+						>
+							Off
+						</button>
+						<button
+							type="button"
+							onClick={() => updateSlotRig(activeSlot.id, { lookAt: "camera" })}
+							className={`enikk-btn enikk-btn-sm !min-h-[24px] !px-2 !text-[10.5px] ${
+								rig.lookAt === "camera" ? "enikk-btn-accent" : ""
+							}`}
+						>
+							Camera
+						</button>
+						{slots
+							.filter((s) => s.id !== activeSlot.id)
+							.map((other) => (
+								<button
+									key={other.id}
+									type="button"
+									onClick={() => updateSlotRig(activeSlot.id, { lookAt: other.id })}
+									className={`enikk-btn enikk-btn-sm !min-h-[24px] !px-2 !text-[10.5px] ${
+										rig.lookAt === other.id ? "enikk-btn-accent" : ""
+									}`}
+								>
+									Slot #{other.id}
+								</button>
+							))}
+					</div>
+					{rig.lookAt !== "off" && (
+						<input
+							type="range"
+							className="enikk-range"
+							min={10}
+							max={100}
+							step={1}
+							value={rig.lookAtStrength}
+							onChange={(e) =>
+								updateSlotRig(activeSlot.id, {
+									lookAtStrength: Number.parseInt(e.target.value, 10),
+								})
+							}
+						/>
+					)}
+				</div>
+
 				{/* Quick Rig Switches */}
 				<div className="flex flex-col gap-1.5 pt-1 border-t border-[var(--line)]">
 					<button

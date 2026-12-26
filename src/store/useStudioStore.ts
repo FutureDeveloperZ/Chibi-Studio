@@ -1,10 +1,17 @@
 import { create } from "zustand";
 import type {
 	ActorFilters,
+	BeatSyncState,
 	BodyRegion,
 	BoneOverride,
+	CameraPathKeyframe,
 	CameraPreset,
+	CameraRigSettings,
 	CaptureFrameCallbacks,
+	CustomDanceEntry,
+	CustomStage3DEntry,
+	DirectorDanceCue,
+	DirectorState,
 	ExportSettings,
 	FormationPresetId,
 	GalleryAlbum,
@@ -23,11 +30,14 @@ import type {
 	Slot,
 	SlotRuntime,
 	SquadGroup,
+	Stage3DSettings,
+	StageFxSettings,
 	StageSettings,
 	TimelineState,
 	Transform3D,
 	Vec3,
 	ViewportMetrics,
+	WalkPathConfig,
 } from "../types/studio";
 
 const THEME_KEY = "enikk-site-theme";
@@ -83,6 +93,60 @@ export function createDefaultPartSwap(): PartSwapConfig {
 	};
 }
 
+export function createDefaultWalkPath(): WalkPathConfig {
+	return {
+		enabled: false,
+		waypoints: [],
+		speed: 1.15,
+		autoGait: true,
+		facePath: true,
+		loopMode: "loop",
+		footIk: true,
+	};
+}
+
+export function createDefaultStage3D(): Stage3DSettings {
+	return {
+		activeId: null,
+		scale: 1,
+		floorOffset: 0,
+		rotationY: 0,
+		exposure: 1,
+		fogEnabled: true,
+		fogColor: "#0e121c",
+		fogDensity: 35,
+		activeSpawnId: null,
+		status: "idle",
+	};
+}
+
+export function createDefaultStageFx(): StageFxSettings {
+	return {
+		spotlights: false,
+		lasers: false,
+		equalizer: false,
+		beatRings: false,
+		ledFloor: false,
+		discoBall: false,
+		particles: "off",
+		intensity: 75,
+		beatReactive: true,
+	};
+}
+
+export function createDefaultCameraRig(): CameraRigSettings {
+	return {
+		motion: "off",
+		motionSpeed: 0.6,
+		shake: "off",
+		shakeIntensity: 45,
+		trackMode: "off",
+		trackBone: "body",
+		keepSize: false,
+		pathKeyframes: [],
+	};
+}
+
 export function createDefaultRig(): RigSettings {
 	return {
 		rootMode: "ground-scaled",
@@ -90,6 +154,8 @@ export function createDefaultRig(): RigSettings {
 		mirror: false,
 		offset: [0, 0, 0],
 		armSpread: 0,
+		lookAt: "off",
+		lookAtStrength: 85,
 		regions: {
 			head: "motionB",
 			face: "motionB",
@@ -130,6 +196,7 @@ export function createDefaultSlot(
 		weapon: createDefaultPartSwap(),
 		accessory: createDefaultPartSwap(),
 		rig: createDefaultRig(),
+		walkPath: createDefaultWalkPath(),
 		locked: false,
 	};
 }
@@ -209,6 +276,16 @@ export interface StudioStore {
 	// Local imported GLB models
 	localModels: Record<string, LocalModelEntry>;
 
+	// Custom dances (built-in + user imported .vmd/.fbx/.bvh/.glb) & beat sync
+	userDances: CustomDanceEntry[];
+	beatSync: BeatSyncState;
+
+	// User imported 3D stages (.glb/.gltf/.fbx/.obj/.zip Stage Pack)
+	userStages: CustomStage3DEntry[];
+
+	// Headless director / hidden timeline state
+	director: DirectorState;
+
 	// UI state
 	ui: {
 		left: LeftMode;
@@ -219,6 +296,7 @@ export interface StudioStore {
 		skeleton: boolean;
 		gizmo: GizmoMode;
 		pickupMode: boolean;
+		walkDrawMode: boolean;
 		guideOpen: boolean;
 		musicOpen: boolean;
 		widen: boolean;
@@ -265,6 +343,7 @@ export interface StudioStore {
 	setSkeleton: (on: boolean) => void;
 	setGizmo: (mode: GizmoMode) => void;
 	setPickupMode: (on: boolean) => void;
+	setWalkDrawMode: (on: boolean) => void;
 	setGuideOpen: (open: boolean) => void;
 	setMusicOpen: (open: boolean) => void;
 	setWiden: (widen: boolean) => void;
@@ -286,6 +365,8 @@ export interface StudioStore {
 	setSlotAccessory: (id: number, patch: Partial<PartSwapConfig>) => void;
 	setSlotLocked: (id: number, locked: boolean) => void;
 	updateSlotRig: (id: number, patch: Partial<RigSettings>) => void;
+	updateSlotWalkPath: (id: number, patch: Partial<WalkPathConfig>) => void;
+	clearSlotWalkPath: (id: number) => void;
 	setRegionSource: (id: number, region: BodyRegion, source: RegionSource) => void;
 	setBoneOverride: (id: number, bonePath: string, patch: Partial<BoneOverride> | null) => void;
 	resetBoneOverrides: (id: number) => void;
@@ -301,6 +382,26 @@ export interface StudioStore {
 	updatePropTransform: (id: string, patch: Partial<Transform3D>) => void;
 	removeProp: (id: string) => void;
 	setSelectedProp: (id: string | null) => void;
+
+	// Actions — Custom Dances, Beat Sync, 3D Stages, FX, Camera Rig & Director
+	setUserDances: (dances: CustomDanceEntry[]) => void;
+	addUserDance: (dance: CustomDanceEntry) => void;
+	removeUserDance: (id: string) => void;
+	updateBeatSync: (patch: Partial<BeatSyncState>) => void;
+	setUserStages: (stages: CustomStage3DEntry[]) => void;
+	addUserStage: (stage: CustomStage3DEntry) => void;
+	removeUserStage: (id: string) => void;
+	updateStage3D: (patch: Partial<Stage3DSettings>) => void;
+	selectStage3D: (stageId: string | null) => void;
+	updateStageFx: (patch: Partial<StageFxSettings>) => void;
+	updateCameraRig: (patch: Partial<CameraRigSettings>) => void;
+	addCameraKeyframe: (kf: Omit<CameraPathKeyframe, "id">) => void;
+	removeCameraKeyframe: (id: string) => void;
+	clearCameraKeyframes: () => void;
+	setDirectorDrawerOpen: (open: boolean) => void;
+	addDirectorDanceCue: (cue: Omit<DirectorDanceCue, "id">) => void;
+	removeDirectorDanceCue: (id: string) => void;
+	clearDirectorDanceCues: (slotId?: number) => void;
 
 	// Actions — Stage, Camera, Timeline, Export
 	updateStage: (patch: Partial<StageSettings>) => void;
@@ -337,6 +438,22 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
 	localModels: {},
 
+	userDances: [],
+	beatSync: {
+		enabled: false,
+		sourceBpm: null,
+		manualBpm: 128,
+		offsetSec: 0,
+		confidence: 0,
+		detecting: false,
+		activeTrackKey: null,
+	},
+	userStages: [],
+	director: {
+		drawerOpen: false,
+		danceCues: [],
+	},
+
 	ui: {
 		left: "characters",
 		right: "adjust",
@@ -346,6 +463,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 		skeleton: false,
 		gizmo: "off",
 		pickupMode: false,
+		walkDrawMode: false,
 		guideOpen: false,
 		musicOpen: false,
 		widen: false,
@@ -383,6 +501,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 		galleryLabel: null,
 		floorGrid: true,
 		shadow: true,
+		stage3d: createDefaultStage3D(),
+		fx: createDefaultStageFx(),
+		cameraRig: createDefaultCameraRig(),
 	},
 
 	camera: { preset: "threeQuarter", revision: 0 },
@@ -533,6 +654,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 				...s.ui,
 				gizmo: s.ui.gizmo === gizmo && gizmo !== "off" ? "off" : gizmo,
 				pickupMode: gizmo !== "off" ? false : s.ui.pickupMode,
+				walkDrawMode: gizmo !== "off" ? false : s.ui.walkDrawMode,
 			},
 		})),
 	setPickupMode: (pickupMode) =>
@@ -541,6 +663,16 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 				...s.ui,
 				pickupMode,
 				gizmo: pickupMode ? "off" : s.ui.gizmo,
+				walkDrawMode: pickupMode ? false : s.ui.walkDrawMode,
+			},
+		})),
+	setWalkDrawMode: (walkDrawMode) =>
+		set((s) => ({
+			ui: {
+				...s.ui,
+				walkDrawMode,
+				gizmo: walkDrawMode ? "off" : s.ui.gizmo,
+				pickupMode: walkDrawMode ? false : s.ui.pickupMode,
 			},
 		})),
 	setGuideOpen: (guideOpen) => set((s) => ({ ui: { ...s.ui, guideOpen } })),
@@ -894,6 +1026,175 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
 	setSelectedProp: (selectedProp) => set({ selectedProp }),
 
+	updateSlotWalkPath: (id, patch) =>
+		set((s) => ({
+			slots: s.slots.map((slot) =>
+				slot.id === id
+					? { ...slot, walkPath: { ...slot.walkPath, ...patch } }
+					: slot,
+			),
+		})),
+
+	clearSlotWalkPath: (id) =>
+		set((s) => ({
+			slots: s.slots.map((slot) =>
+				slot.id === id
+					? { ...slot, walkPath: { ...createDefaultWalkPath() } }
+					: slot,
+			),
+		})),
+
+	setUserDances: (userDances) => set({ userDances }),
+
+	addUserDance: (dance) =>
+		set((s) => ({
+			userDances: [dance, ...s.userDances.filter((d) => d.id !== dance.id)],
+		})),
+
+	removeUserDance: (id) =>
+		set((s) => ({
+			userDances: s.userDances.filter((d) => d.id !== id),
+			slots: s.slots.map((sl) =>
+				sl.motion === id ? { ...sl, motion: sl.actor, clip: "idle" } : sl,
+			),
+		})),
+
+	updateBeatSync: (patch) =>
+		set((s) => ({ beatSync: { ...s.beatSync, ...patch } })),
+
+	setUserStages: (userStages) => set({ userStages }),
+
+	addUserStage: (stage) =>
+		set((s) => ({
+			userStages: [stage, ...s.userStages.filter((st) => st.id !== stage.id)],
+		})),
+
+	removeUserStage: (id) =>
+		set((s) => ({
+			userStages: s.userStages.filter((st) => st.id !== id),
+			stage:
+				s.stage.stage3d.activeId === id
+					? {
+							...s.stage,
+							background: "studio",
+							stage3d: { ...s.stage.stage3d, activeId: null, status: "idle" },
+						}
+					: s.stage,
+		})),
+
+	updateStage3D: (patch) =>
+		set((s) => ({
+			stage: {
+				...s.stage,
+				stage3d: { ...s.stage.stage3d, ...patch },
+			},
+		})),
+
+	selectStage3D: (stageId) =>
+		set((s) => ({
+			stage: {
+				...s.stage,
+				background: stageId ? "stage3d" : "studio",
+				stage3d: {
+					...s.stage.stage3d,
+					activeId: stageId,
+					activeSpawnId: null,
+					status: stageId ? "loading" : "idle",
+					error: undefined,
+				},
+			},
+		})),
+
+	updateStageFx: (patch) =>
+		set((s) => ({
+			stage: {
+				...s.stage,
+				fx: { ...s.stage.fx, ...patch },
+			},
+		})),
+
+	updateCameraRig: (patch) =>
+		set((s) => ({
+			stage: {
+				...s.stage,
+				cameraRig: { ...s.stage.cameraRig, ...patch },
+			},
+		})),
+
+	addCameraKeyframe: (kf) =>
+		set((s) => {
+			const next: CameraPathKeyframe = {
+				...kf,
+				id: `camkf-${crypto.randomUUID().slice(0, 8)}`,
+			};
+			const list = [...s.stage.cameraRig.pathKeyframes, next].sort((a, b) => a.t - b.t);
+			return {
+				stage: {
+					...s.stage,
+					cameraRig: { ...s.stage.cameraRig, pathKeyframes: list },
+				},
+			};
+		}),
+
+	removeCameraKeyframe: (id) =>
+		set((s) => ({
+			stage: {
+				...s.stage,
+				cameraRig: {
+					...s.stage.cameraRig,
+					pathKeyframes: s.stage.cameraRig.pathKeyframes.filter((k) => k.id !== id),
+				},
+			},
+		})),
+
+	clearCameraKeyframes: () =>
+		set((s) => ({
+			stage: {
+				...s.stage,
+				cameraRig: {
+					...s.stage.cameraRig,
+					motion: s.stage.cameraRig.motion === "path" ? "off" : s.stage.cameraRig.motion,
+					pathKeyframes: [],
+				},
+			},
+		})),
+
+	setDirectorDrawerOpen: (drawerOpen) =>
+		set((s) => ({ director: { ...s.director, drawerOpen } })),
+
+	addDirectorDanceCue: (cue) =>
+		set((s) => {
+			const next: DirectorDanceCue = {
+				...cue,
+				id: `cue-${crypto.randomUUID().slice(0, 8)}`,
+			};
+			return {
+				director: {
+					...s.director,
+					danceCues: [...s.director.danceCues, next].sort((a, b) => a.startSec - b.startSec),
+				},
+			};
+		}),
+
+	removeDirectorDanceCue: (id) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				danceCues: s.director.danceCues.filter((c) => c.id !== id),
+			},
+		})),
+
+	clearDirectorDanceCues: (slotId) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				danceCues:
+					slotId === undefined
+						? []
+						: s.director.danceCues.filter((c) => c.slotId !== slotId),
+			},
+		})),
+
 	updateStage: (patch) =>
 		set((s) => ({ stage: { ...s.stage, ...patch } })),
 
@@ -1008,11 +1309,18 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 				...createDefaultSlot(slot.id, slot.actor),
 				...slot,
 				rig: { ...createDefaultRig(), ...slot.rig },
+				walkPath: { ...createDefaultWalkPath(), ...slot.walkPath },
 			})),
 			activeId: scene.slots[0].id,
 			runtime,
 			props: (scene.props ?? []).map((p) => ({ ...p, status: "loading" })),
-			stage: { ...s.stage, ...scene.stage },
+			stage: {
+				...s.stage,
+				...scene.stage,
+				stage3d: { ...createDefaultStage3D(), ...scene.stage?.stage3d },
+				fx: { ...createDefaultStageFx(), ...scene.stage?.fx },
+				cameraRig: { ...createDefaultCameraRig(), ...scene.stage?.cameraRig },
+			},
 			timeline: {
 				...s.timeline,
 				...scene.timeline,

@@ -18,11 +18,18 @@ import type {
 	Vec3,
 } from "../types/studio";
 import { computeCropRect } from "../export/exportSpec";
+import { computeBeatClock, computeBeatSyncRate } from "../services/beatSync";
+import { listUserDances, listUserStages } from "../services/customAssetStore";
 import { BodyColliders } from "./BodyColliders";
+import { isCustomDanceId } from "./BuiltInDances";
+import { CameraRig } from "./CameraRig";
 import { canonicalBoneKey, isWeaponBone } from "./canonicalBones";
+import { loadDanceSource, retargetDanceToInstance } from "./DanceRetargeter";
+import { computeDirectorDuration, evaluateDirectorForSlot } from "./DirectorEngine";
 import { FloorGrid } from "./FloorGrid";
 import { ModelOrbitControls } from "./ModelOrbitControls";
 import { attachOutlines, detachOutlines, updateOutlines } from "./OutlineEffect";
+import { PathDrawController, sampleWalkPath } from "./PathWalker";
 import { PickupDragController } from "./PickupDrag";
 import { PropManager, type SlotMountHost } from "./PropManager";
 import { SdpAnimator } from "./SdpAnimator";
@@ -34,6 +41,8 @@ import {
 } from "./ShadingPipeline";
 import { SkeletonOverlay } from "./SkeletonOverlay";
 import { SpringBoneSolver } from "./SpringBoneSolver";
+import { StageFxManager } from "./StageFxManager";
+import { StageManager } from "./StageManager";
 
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
@@ -99,6 +108,10 @@ export class SceneManager {
 	private readonly skeletonOverlay: SkeletonOverlay;
 	private readonly pickupDrag: PickupDragController;
 	private readonly propManager: PropManager;
+	private readonly stageManager: StageManager;
+	private readonly stageFx: StageFxManager;
+	private readonly cameraRig: CameraRig;
+	private readonly pathDraw: PathDrawController;
 
 	private readonly keyLight: THREE.DirectionalLight;
 	private readonly hemiLight: THREE.HemisphereLight;
@@ -121,8 +134,13 @@ export class SceneManager {
 	private lastStageShading: ShadingMode | null = null;
 	private lastStageSig = "";
 	private lastBgSig = "";
+	private lastStage3dId: string | null = null;
+	private lastStage3dSettingsSig = "";
+	private captureTransparent = false;
 	private galleryTexUrl: string | null = null;
 	private galleryTexture: THREE.Texture | null = null;
+	private readonly tmpLookAtVec = new THREE.Vector3();
+	private readonly tmpTrackVec = new THREE.Vector3();
 
 	private gizmoDragging = false;
 	private gizmoTargetKind: "slot" | "prop" | null = null;
@@ -217,9 +235,17 @@ export class SceneManager {
 			this.commitGizmoToStore();
 		});
 
-		// 7. Skeleton Overlay, Pickup Drag, PropManager
+		// 7. Skeleton Overlay, Pickup Drag, PropManager, 3D Stages, FX, CameraRig, PathWalker
 		this.skeletonOverlay = new SkeletonOverlay();
 		this.scene.add(this.skeletonOverlay.group);
+
+		this.stageManager = new StageManager();
+		this.scene.add(this.stageManager.group);
+
+		this.stageFx = new StageFxManager();
+		this.scene.add(this.stageFx.group);
+
+		this.cameraRig = new CameraRig();
 
 		this.pickupDrag = new PickupDragController({
 			canvas,
@@ -230,7 +256,35 @@ export class SceneManager {
 			},
 		});
 
+		this.pathDraw = new PathDrawController({
+			canvas,
+			camera: this.camera,
+			getGroundAt: (x, z, maxY) => this.stageManager.groundAt(x, z, maxY),
+			getActiveSlot: () => {
+				const st = useStudioStore.getState();
+				return st.slots.find((s) => s.id === st.activeId);
+			},
+			isDrawModeActive: () => useStudioStore.getState().ui.walkDrawMode,
+			setOrbitEnabled: (enabled) => {
+				this.controls.enabled = enabled && !this.gizmoDragging && !this.pickupDrag.isDragging;
+			},
+			onCommitWaypoints: (slotId, waypoints, enable) => {
+				useStudioStore.getState().updateSlotWalkPath(slotId, {
+					waypoints,
+					...(enable !== undefined ? { enabled: enable } : {}),
+				});
+			},
+		});
+		this.scene.add(this.pathDraw.group);
+
 		this.propManager = new PropManager(this.scene);
+
+		// Hydrate locally persisted user dances & 3D stages from IndexedDB
+		void Promise.all([listUserDances(), listUserStages()]).then(([dances, stages]) => {
+			if (this.disposed) return;
+			if (dances.length > 0) useStudioStore.getState().setUserDances(dances);
+			if (stages.length > 0) useStudioStore.getState().setUserStages(stages);
+		});
 
 		// 8. Canvas click -> Bone picking when Skeleton Overlay is visible
 		this.bindCanvasPicking(canvas);
@@ -251,6 +305,19 @@ export class SceneManager {
 			getViewportCanvas: () => this.renderer.domElement,
 			fitCrop: () => this.applyCameraPreset("fitCrop"),
 			applyCameraPreset: (preset) => this.applyCameraPreset(preset),
+			getCameraSnapshot: () => ({
+				position: [
+					round3(this.camera.position.x),
+					round3(this.camera.position.y),
+					round3(this.camera.position.z),
+				],
+				target: [
+					round3(this.controls.target.x),
+					round3(this.controls.target.y),
+					round3(this.controls.target.z),
+				],
+				fov: Math.round(this.camera.fov),
+			}),
 		};
 		useStudioStore.getState().setSceneBridge(bridge);
 
@@ -420,14 +487,48 @@ export class SceneManager {
 		this.syncGizmo(latest);
 		this.syncSkeletonOverlay(latest);
 
-		// 8. Camera preset changes
-		if (latest.camera.revision !== this.lastCameraRevision) {
-			this.lastCameraRevision = latest.camera.revision;
-			this.applyCameraPreset(latest.camera.preset);
+		// 8. Camera preset changes & CameraRig motion / tracking / shake
+		const latestAfter = useStudioStore.getState();
+		if (latestAfter.camera.revision !== this.lastCameraRevision) {
+			this.lastCameraRevision = latestAfter.camera.revision;
+			this.applyCameraPreset(latestAfter.camera.preset);
+			this.cameraRig.captureBase(this.camera, this.controls);
 		}
 
-		// 9. Update controls & render
+		this.cameraRig.beginFrame(this.camera, this.controls, latestAfter.stage.cameraRig);
 		this.controls.update();
+
+		const beatBpm =
+			latestAfter.beatSync.sourceBpm ?? latestAfter.beatSync.manualBpm ?? 128;
+		const beatClock = computeBeatClock(
+			timeSec,
+			beatBpm,
+			latestAfter.beatSync.offsetSec,
+		);
+		const trackPt = this.getTrackedWorldPoint(latestAfter);
+		this.cameraRig.apply(
+			timeSec,
+			latestAfter.timeline.duration,
+			beatClock.pulse,
+			latestAfter.stage.cameraRig,
+			this.camera,
+			this.controls,
+			trackPt,
+		);
+
+		this.stageManager.update(timeSec, beatClock.pulse);
+		this.stageFx.update(
+			timeSec,
+			beatClock.pulse,
+			latestAfter.stage.fx,
+			this.camera,
+			false,
+		);
+
+		const activeSlot = latestAfter.slots.find((s) => s.id === latestAfter.activeId);
+		this.pathDraw.syncOverlay(activeSlot, latestAfter.ui.walkDrawMode, false);
+
+		// 9. Render
 		this.renderer.render(this.scene, this.camera);
 	};
 
@@ -438,7 +539,7 @@ export class SceneManager {
 			this.hemiLight.intensity = theme === "light" ? 1.05 : 0.85;
 		}
 
-		this.floorGrid.setGridVisible(stage.floorGrid);
+		this.floorGrid.setGridVisible(stage.floorGrid && stage.background !== "stage3d");
 		this.floorGrid.setShadowVisible(stage.shadow && stage.shading !== "wireframe");
 
 		// Key light follows animeAngle so Soft Lit & shadows rotate harmoniously with Anime Cel
@@ -447,8 +548,27 @@ export class SceneManager {
 		this.keyLight.position.y = Math.max(2.2, this.keyLight.position.y);
 		this.keyLight.castShadow = stage.shadow && stage.shading !== "wireframe";
 
-		// Background sync
-		const bgSig = `${stage.background}|${stage.solidColor}|${stage.galleryUrl ?? ""}`;
+		// Background & 3D Stage sync
+		const desiredStage3dId =
+			stage.background === "stage3d" ? stage.stage3d.activeId : null;
+		if (desiredStage3dId !== this.lastStage3dId) {
+			this.lastStage3dId = desiredStage3dId;
+			this.lastStage3dSettingsSig = "";
+			void this.stageManager.loadStage(
+				desiredStage3dId,
+				stage.stage3d,
+				this.scene,
+				(patch) => useStudioStore.getState().updateStage3D(patch),
+			);
+		}
+
+		const stage3dSig = `${desiredStage3dId ?? ""}|${stage.stage3d.scale}|${stage.stage3d.floorOffset}|${stage.stage3d.rotationY}|${stage.stage3d.exposure}|${stage.stage3d.fogEnabled}|${stage.stage3d.fogColor}|${stage.stage3d.fogDensity}|${stage.stage3d.activeSpawnId ?? ""}`;
+		if (stage3dSig !== this.lastStage3dSettingsSig) {
+			this.lastStage3dSettingsSig = stage3dSig;
+			this.stageManager.applySettings(stage.stage3d, this.scene);
+		}
+
+		const bgSig = `${stage.background}|${stage.solidColor}|${stage.galleryUrl ?? ""}|${stage.stage3d.fogColor}`;
 		if (bgSig !== this.lastBgSig) {
 			this.lastBgSig = bgSig;
 			if (stage.background === "solid") {
@@ -461,6 +581,9 @@ export class SceneManager {
 				this.scene.background = this.galleryTexUrl === stage.galleryUrl ? this.galleryTexture : null;
 				this.renderer.setClearColor(0x000000, this.scene.background ? 1 : 0);
 				this.loadGalleryTexture(stage.galleryUrl);
+			} else if (stage.background === "stage3d") {
+				this.scene.background = new THREE.Color(stage.stage3d.fogColor || "#0e121c");
+				this.renderer.setClearColor(stage.stage3d.fogColor || "#0e121c", 1);
 			} else {
 				// "studio" (CSS radial gradient behind alpha WebGL canvas) or "transparent"
 				this.scene.background = null;
@@ -583,28 +706,41 @@ export class SceneManager {
 				this.loadActorForSlot(managed, slot.actor, state);
 			}
 
-			// Cross-character motion pack load check
+			// Cross-character motion pack OR custom dance load check (honors active Director cue if pinned)
+			const cueNow = evaluateDirectorForSlot(
+				slot.id,
+				state.director,
+				state.timeline.time,
+			).activeCue;
+			const targetMotionId = cueNow ? cueNow.motionId : slot.motion;
+
 			const desiredMotionKey =
-				slot.motion === slot.actor
-					? "__SAME__"
-					: slot.motion.startsWith("local:")
+				isCustomDanceId(targetMotionId)
+					? `DANCE:${targetMotionId}@${managed.actorKey}`
+					: targetMotionId === slot.actor
 						? "__SAME__"
-						: catalogReady && state.variantMap[slot.motion]
-							? `${slot.motion}@${state.manifestVersion}`
-							: "";
+						: targetMotionId.startsWith("local:")
+							? "__SAME__"
+							: catalogReady && state.variantMap[targetMotionId]
+								? `${targetMotionId}@${state.manifestVersion}`
+								: "";
 
 			if (desiredMotionKey && managed.motionKey !== desiredMotionKey) {
 				managed.motionKey = desiredMotionKey;
-				if (desiredMotionKey === "__SAME__") {
+				if (isCustomDanceId(targetMotionId)) {
+					this.loadCustomDanceForSlot(managed, targetMotionId);
+				} else if (desiredMotionKey === "__SAME__") {
 					managed.motionAbort?.abort();
 					managed.motionAbort = null;
 					managed.motionPack = managed.instance?.pack ?? null;
 					if (managed.animator) {
+						managed.animator.setCustomDance(null);
 						managed.animator.setMotionPack(managed.motionPack);
 						this.publishSlotRuntimeMeta(managed);
 					}
 				} else {
-					this.loadMotionPackForSlot(managed, slot.motion, state);
+					managed.animator?.setCustomDance(null);
+					this.loadMotionPackForSlot(managed, targetMotionId, state);
 				}
 			}
 		}
@@ -690,12 +826,14 @@ export class SceneManager {
 				);
 
 				// Determine motion pack (either own pack or previously loaded cross-retarget pack)
+				const isDanceMotion = isCustomDanceId(currentSlot.motion);
 				const waitingCrossMotion =
+					!isDanceMotion &&
 					currentSlot.motion !== actorId &&
 					!currentSlot.motion.startsWith("local:") &&
 					!managed.motionPack;
 				const motionPack =
-					currentSlot.motion === actorId
+					currentSlot.motion === actorId || isDanceMotion
 						? instance.pack
 						: (managed.motionPack ?? instance.pack);
 				managed.motionPack = motionPack;
@@ -704,10 +842,20 @@ export class SceneManager {
 				managed.animator = new SdpAnimator(instance, motionPack, colliders);
 				managed.spring = new SpringBoneSolver(instance, currentSlot.rig.spring, colliders);
 
+				if (isDanceMotion) {
+					managed.motionKey = "";
+					this.loadCustomDanceForSlot(managed, currentSlot.motion);
+				}
+
 				// Ensure current slot clip is valid on the active motion source
 				// (avoid clobbering a deep-linked cross-motion clip before its motion pack finishes downloading)
 				const availClips = managed.animator.getAvailableClips();
-				if (!waitingCrossMotion && availClips.length > 0 && !availClips.includes(currentSlot.clip)) {
+				if (
+					!isDanceMotion &&
+					!waitingCrossMotion &&
+					availClips.length > 0 &&
+					!availClips.includes(currentSlot.clip)
+				) {
 					const fallbackClip = pickDefaultIdleClip(
 						motionPack?.variantId ?? actorId,
 						availClips,
@@ -751,6 +899,39 @@ export class SceneManager {
 					status: "error",
 					error: message,
 				});
+			}
+		})();
+	}
+
+	private loadCustomDanceForSlot(managed: ManagedSlot, danceId: string): void {
+		managed.motionAbort?.abort();
+		const abort = new AbortController();
+		managed.motionAbort = abort;
+
+		void (async () => {
+			try {
+				const source = await loadDanceSource(danceId);
+				if (abort.signal.aborted || this.disposed) return;
+				if (!source || !managed.instance || !managed.animator) return;
+
+				const retargeted = retargetDanceToInstance(source, managed.instance);
+				managed.animator.setCustomDance(retargeted);
+				this.publishSlotRuntimeMeta(managed);
+				const freshState = useStudioStore.getState();
+				const freshSlot = freshState.slots.find((s) => s.id === managed.id);
+				if (freshSlot) {
+					managed.animator.evaluate(
+						freshState.timeline.time,
+						freshSlot,
+						freshState.timeline.chainSequence,
+						0,
+					);
+					managed.spring?.setAnimatedPaths(managed.animator.getActivelyAnimatedBones());
+					managed.spring?.warmup(12, true);
+				}
+			} catch (err) {
+				if (abort.signal.aborted || this.disposed) return;
+				console.warn(`[SceneManager] Failed loading custom dance ${danceId}:`, err);
 			}
 		})();
 	}
@@ -870,13 +1051,19 @@ export class SceneManager {
 		const managed = activeSlot ? this.managedSlots.get(activeSlot.id) : undefined;
 		if (!activeSlot || !managed?.animator) return;
 
-		const key = `${activeSlot.id}|${activeSlot.motion}|${activeSlot.clip}|${activeSlot.clipChain.join(",")}|${state.timeline.chainSequence}|${managed.motionPack?.variantId ?? ""}`;
+		const key = `${activeSlot.id}|${activeSlot.motion}|${activeSlot.clip}|${activeSlot.clipChain.join(",")}|${state.timeline.chainSequence}|${managed.motionPack?.variantId ?? ""}|${managed.animator.getCustomDance()?.danceId ?? ""}|${activeSlot.walkPath.enabled ? 1 : 0}|${activeSlot.walkPath.waypoints.length}|${activeSlot.walkPath.speed}|${activeSlot.walkPath.loopMode}|${state.director.danceCues.length}`;
 		if (key === this.lastDurationKey) return;
 		this.lastDurationKey = key;
 
-		const duration = managed.animator.getTotalDuration(
+		const baseDuration = managed.animator.getTotalDuration(
 			activeSlot,
 			state.timeline.chainSequence,
+		);
+		const duration = computeDirectorDuration(
+			state.slots,
+			state.activeId,
+			state.director,
+			baseDuration,
 		);
 		const prevTl = state.timeline;
 		const wasFullTrim = Math.abs(prevTl.trimEnd - prevTl.duration) < 0.05 || prevTl.trimEnd <= 0;
@@ -895,6 +1082,59 @@ export class SceneManager {
 		}));
 	}
 
+	private getTrackedWorldPoint(
+		state: ReturnType<typeof useStudioStore.getState>,
+	): THREE.Vector3 | null {
+		if (state.stage.cameraRig.trackMode === "off") return null;
+		const managed = this.managedSlots.get(state.activeId);
+		if (!managed?.instance) return null;
+
+		const bonePref = state.stage.cameraRig.trackBone;
+		if (bonePref === "head") {
+			const headPath = managed.instance.bonePaths.find(
+				(p) => canonicalBoneKey(p) === "bip001 head",
+			);
+			const node = headPath ? managed.instance.boneMap[headPath] : undefined;
+			if (node) {
+				node.updateWorldMatrix(true, false);
+				return this.tmpTrackVec.setFromMatrixPosition(node.matrixWorld);
+			}
+		} else if (bonePref === "hips" && managed.instance.hipsNode) {
+			managed.instance.hipsNode.updateWorldMatrix(true, false);
+			return this.tmpTrackVec.setFromMatrixPosition(managed.instance.hipsNode.matrixWorld);
+		}
+		managed.slotGroup.updateWorldMatrix(true, false);
+		this.tmpTrackVec.setFromMatrixPosition(managed.slotGroup.matrixWorld);
+		this.tmpTrackVec.y += 0.96;
+		return this.tmpTrackVec;
+	}
+
+	private resolveLookAtWorld(
+		slot: ReturnType<typeof useStudioStore.getState>["slots"][number],
+	): THREE.Vector3 | null {
+		if (slot.rig.lookAt === "off") return null;
+		if (slot.rig.lookAt === "camera") {
+			return this.tmpLookAtVec.copy(this.camera.position);
+		}
+		if (typeof slot.rig.lookAt === "number" && slot.rig.lookAt !== slot.id) {
+			const targetManaged = this.managedSlots.get(slot.rig.lookAt);
+			if (targetManaged?.instance) {
+				const headPath = targetManaged.instance.bonePaths.find(
+					(p) => canonicalBoneKey(p) === "bip001 head",
+				);
+				const headNode = headPath ? targetManaged.instance.boneMap[headPath] : undefined;
+				if (headNode) {
+					headNode.updateWorldMatrix(true, false);
+					return this.tmpLookAtVec.setFromMatrixPosition(headNode.matrixWorld);
+				}
+				return this.tmpLookAtVec
+					.setFromMatrixPosition(targetManaged.slotGroup.matrixWorld)
+					.add(new THREE.Vector3(0, 1.32, 0));
+			}
+		}
+		return null;
+	}
+
 	private evaluateAllSlots(
 		globalTime: number,
 		dtSec: number,
@@ -902,16 +1142,22 @@ export class SceneManager {
 		isCapture: boolean,
 	): void {
 		const state = useStudioStore.getState();
+		const has3DStage = state.stage.background === "stage3d" && Boolean(state.stage.stage3d.activeId);
+		const groundFn = (x: number, z: number, maxY?: number) =>
+			this.stageManager.groundAt(x, z, maxY);
+		const activeSongBpm = state.beatSync.sourceBpm ?? state.beatSync.manualBpm ?? 128;
 
 		for (const slot of state.slots) {
 			const managed = this.managedSlots.get(slot.id);
 			if (!managed) continue;
 
-			// Sync slot root transform (unless user is actively dragging this slot's gizmo)
+			// Sync slot root transform (walk path OR static position + pickup offset)
 			const draggingThis =
 				this.gizmoDragging &&
 				this.gizmoTargetKind === "slot" &&
 				this.gizmoTargetId === slot.id;
+
+			const walkSample = sampleWalkPath(slot.walkPath, globalTime, slot.position);
 
 			if (!draggingThis) {
 				// Combine slot spatial position with pickup offset (3D drag or AdjustInspector sliders)
@@ -923,14 +1169,28 @@ export class SceneManager {
 					(Math.abs(rtOffset[0]) > 1e-4 || Math.abs(rtOffset[1]) > 1e-4) &&
 					this.tmpVec.lengthSq() < 1e-8;
 
-				const px = slot.position[0] + (useSliderOffset ? rtOffset[0] : this.tmpVec.x);
-				const py = slot.position[1] + (useSliderOffset ? rtOffset[1] : this.tmpVec.y);
-				const pz = slot.position[2] + (useSliderOffset ? 0 : this.tmpVec.z);
+				const baseX = walkSample.active ? walkSample.position[0] : slot.position[0];
+				const baseZ = walkSample.active ? walkSample.position[2] : slot.position[2];
+				const groundMaxY = walkSample.active ? walkSample.position[1] + 0.65 : 1.2;
+				const stageFloorY = has3DStage ? groundFn(baseX, baseZ, groundMaxY) : 0;
+				const baseY = walkSample.active
+					? has3DStage
+						? stageFloorY
+						: walkSample.position[1]
+					: slot.position[1] + stageFloorY;
+
+				const px = baseX + (useSliderOffset ? rtOffset[0] : this.tmpVec.x);
+				const py = baseY + (useSliderOffset ? rtOffset[1] : this.tmpVec.y);
+				const pz = baseZ + (useSliderOffset ? 0 : this.tmpVec.z);
 
 				managed.slotGroup.position.set(px, py, pz);
+				const yawRad =
+					walkSample.active && slot.walkPath.facePath
+						? walkSample.yawRad
+						: slot.rotation[1] * DEG2RAD;
 				managed.slotGroup.rotation.set(
 					slot.rotation[0] * DEG2RAD,
-					slot.rotation[1] * DEG2RAD,
+					yawRad,
 					slot.rotation[2] * DEG2RAD,
 					"XYZ",
 				);
@@ -946,24 +1206,52 @@ export class SceneManager {
 			// Restore spring overrides before fresh clip sampling
 			managed.spring?.restoreBasePose();
 
+			// Headless director dance cue resolution (if user queued choreography cues)
+			const dirEval = evaluateDirectorForSlot(slot.id, state.director, globalTime);
+			const effectiveTime = dirEval.activeCue ? dirEval.cueLocalTime : globalTime;
+
 			// Wrap time cleanly for secondary slots with different clip durations
 			const slotDur = managed.animator.getTotalDuration(slot, state.timeline.chainSequence);
 			const slotTime =
 				slot.id === state.activeId || slotDur <= 0
-					? globalTime
+					? effectiveTime
 					: state.timeline.loop
-						? globalTime % Math.max(slotDur, 1 / 30)
-						: Math.min(globalTime, slotDur);
+						? effectiveTime % Math.max(slotDur, 1 / 30)
+						: Math.min(effectiveTime, slotDur);
+
+			// Determine timeScale (walk cadence OR beat-sync tempo lock for custom dances)
+			const activeDance = managed.animator.getCustomDance();
+			const useAutoGait = walkSample.active && slot.walkPath.autoGait;
+			let timeScale = 1;
+			if (useAutoGait) {
+				timeScale = walkSample.cadenceRate;
+			} else if (activeDance && state.beatSync.enabled) {
+				timeScale = computeBeatSyncRate(activeDance.bpm, activeSongBpm);
+			}
 
 			// Reset spring physics cleanly whenever clip/motion/facing/mirror changes
-			// so sudden frontYaw snaps (e.g. idle 63° -> talk_1 -1.7°) never fling hair!
-			const clipKey = `${slot.motion}|${slot.clip}|${slot.clipChain.join(",")}|${slot.rig.alignFront}|${slot.rig.mirror ? 1 : 0}`;
+			const directorClipOverride =
+				!useAutoGait && dirEval.activeCue && !isCustomDanceId(dirEval.activeCue.motionId)
+					? dirEval.activeCue.clip
+					: undefined;
+			const resolvedClipOverride = useAutoGait
+				? walkSample.recommendedClip
+				: directorClipOverride;
+			const clipKey = `${dirEval.activeCue?.motionId ?? slot.motion}|${resolvedClipOverride ?? slot.clip}|${slot.clipChain.join(",")}|${slot.rig.alignFront}|${slot.rig.mirror ? 1 : 0}`;
 			const clipChanged = managed.lastClipKey !== clipKey;
 			managed.lastClipKey = clipKey;
 
-			const isCross = slot.motion !== slot.actor;
+			const isCross = slot.motion !== slot.actor || Boolean(activeDance);
 			const evalDt = clipChanged || warmupPhysics ? 0 : dtSec;
-			managed.animator.evaluate(slotTime, slot, state.timeline.chainSequence, evalDt);
+			const lookAtWorld = this.resolveLookAtWorld(slot);
+
+			managed.animator.evaluate(slotTime, slot, state.timeline.chainSequence, evalDt, {
+				clipOverride: resolvedClipOverride,
+				timeScale,
+				lookAtWorld,
+				groundAt: has3DStage ? groundFn : undefined,
+				footIk: slot.walkPath.footIk && (walkSample.active || has3DStage),
+			});
 
 			// Secondary hair/skirt/cloth spring physics + cross-retarget anatomical clearance
 			if (managed.spring) {
@@ -1255,15 +1543,18 @@ export class SceneManager {
 		};
 
 		this.capturing = true;
+		this.captureTransparent = transparent;
 
 		// Hide editor overlays cleanly during export
 		this.skeletonOverlay.setVisible(false);
 		this.transformHelper.visible = false;
+		this.pathDraw.syncOverlay(undefined, false, true);
 
 		if (transparent) {
 			this.scene.background = null;
 			this.renderer.setClearColor(0x000000, 0);
 			this.floorGrid.setGridVisible(false);
+			this.stageManager.group.visible = false;
 		} else if (solidColor) {
 			this.scene.background = new THREE.Color(solidColor);
 			this.renderer.setClearColor(solidColor, 1);
@@ -1281,7 +1572,30 @@ export class SceneManager {
 	}
 
 	private async sampleAndRender(timeSec: number, dtSec: number): Promise<HTMLCanvasElement> {
+		const state = useStudioStore.getState();
 		this.evaluateAllSlots(timeSec, dtSec, false, true);
+
+		const beatBpm = state.beatSync.sourceBpm ?? state.beatSync.manualBpm ?? 128;
+		const beatClock = computeBeatClock(timeSec, beatBpm, state.beatSync.offsetSec);
+		const trackPt = this.getTrackedWorldPoint(state);
+		this.cameraRig.apply(
+			timeSec,
+			state.timeline.duration,
+			beatClock.pulse,
+			state.stage.cameraRig,
+			this.camera,
+			this.controls,
+			trackPt,
+		);
+		this.stageManager.update(timeSec, beatClock.pulse);
+		this.stageFx.update(
+			timeSec,
+			beatClock.pulse,
+			state.stage.fx,
+			this.camera,
+			this.captureTransparent,
+		);
+
 		this.renderer.render(this.scene, this.camera);
 		return this.renderer.domElement;
 	}
@@ -1290,6 +1604,8 @@ export class SceneManager {
 		const saved = this.savedCapture;
 		this.savedCapture = null;
 		this.capturing = false;
+		this.captureTransparent = false;
+		this.stageManager.group.visible = true;
 		if (!saved || this.disposed) return;
 
 		this.renderer.setPixelRatio(saved.dpr);
@@ -1347,6 +1663,9 @@ export class SceneManager {
 		this.eventAbort.abort();
 		this.resizeObserver.disconnect();
 		this.pickupDrag.dispose();
+		this.pathDraw.dispose();
+		this.stageFx.dispose();
+		this.stageManager.dispose(this.scene);
 		this.propManager.dispose();
 		this.skeletonOverlay.dispose();
 		this.floorGrid.dispose();

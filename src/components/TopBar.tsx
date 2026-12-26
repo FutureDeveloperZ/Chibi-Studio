@@ -6,6 +6,7 @@ import {
 	Loader2,
 	Moon,
 	Music,
+	Music2,
 	PanelLeft,
 	PanelRight,
 	Play,
@@ -24,9 +25,10 @@ import type { LeftMode } from "../types/studio";
 const MODE_ITEMS: { mode: LeftMode; label: string; Icon: typeof Users }[] = [
 	{ mode: "characters", label: "Characters", Icon: UserSquare2 },
 	{ mode: "motions", label: "Motions", Icon: Play },
+	{ mode: "dances", label: "Dances", Icon: Music2 },
 	{ mode: "lineup", label: "Squad", Icon: Users },
 	{ mode: "props", label: "Props", Icon: Box },
-	{ mode: "gallery", label: "Gallery", Icon: Image },
+	{ mode: "gallery", label: "Stages", Icon: Image },
 ];
 
 export function TopBar() {

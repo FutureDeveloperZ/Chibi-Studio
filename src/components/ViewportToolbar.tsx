@@ -10,6 +10,7 @@ import {
 	PanelRightOpen,
 	RotateCcw,
 	RotateCw,
+	Route,
 	User,
 } from "lucide-react";
 import { useStudioStore } from "../store/useStudioStore";
@@ -41,6 +42,7 @@ export function ViewportToolbar() {
 	const gizmo = useStudioStore((s) => s.ui.gizmo);
 	const skeleton = useStudioStore((s) => s.ui.skeleton);
 	const pickupMode = useStudioStore((s) => s.ui.pickupMode);
+	const walkDrawMode = useStudioStore((s) => s.ui.walkDrawMode);
 
 	const setLeftOpen = useStudioStore((s) => s.setLeftOpen);
 	const setRightOpen = useStudioStore((s) => s.setRightOpen);
@@ -48,6 +50,7 @@ export function ViewportToolbar() {
 	const setGizmo = useStudioStore((s) => s.setGizmo);
 	const setSkeleton = useStudioStore((s) => s.setSkeleton);
 	const setPickupMode = useStudioStore((s) => s.setPickupMode);
+	const setWalkDrawMode = useStudioStore((s) => s.setWalkDrawMode);
 	const triggerCameraPreset = useStudioStore((s) => s.triggerCameraPreset);
 
 	const isLeftVisible = !widen && leftOpen;
@@ -106,7 +109,7 @@ export function ViewportToolbar() {
 								onClick={() => setGizmo(mode)}
 								aria-pressed={active}
 								title={`${label} (${shortcut})`}
-								className={`inline-flex h-7 items-center gap-1 rounded-[4px] border px-2 text-[11.5px] font-bold tracking-[0.02em] transition ${
+								className={`inline-flex h-7 items-center gap-1 rounded-[4px] border px-1.5 text-[11px] font-bold tracking-[0.02em] transition ${
 									active
 										? mode === "off"
 											? "border-[var(--card-border)] bg-[var(--panel-subtle)] text-[var(--text)]"
@@ -116,7 +119,7 @@ export function ViewportToolbar() {
 							>
 								<Icon size={13} />
 								<span className="hidden sm:inline">{label}</span>
-								<kbd className="hidden rounded bg-black/15 px-1 text-[9.5px] opacity-75 md:inline">
+								<kbd className="hidden rounded bg-black/15 px-1 text-[9.5px] opacity-75 2xl:inline">
 									{shortcut}
 								</kbd>
 							</button>
@@ -132,14 +135,14 @@ export function ViewportToolbar() {
 					onClick={() => setSkeleton(!skeleton)}
 					aria-pressed={skeleton}
 					title="Toggle skeleton X-ray overlay"
-					className={`inline-flex h-7 items-center gap-1 rounded-[4px] border px-2 text-[11.5px] font-bold tracking-[0.02em] transition ${
+					className={`inline-flex h-7 items-center gap-1 rounded-[4px] border px-1.5 text-[11px] font-bold tracking-[0.02em] transition ${
 						skeleton
 							? "border-[var(--cyan)] bg-[var(--cyan-soft)] text-[var(--cyan)]"
 							: "border-transparent text-[var(--muted)] hover:bg-[var(--panel-subtle)] hover:text-[var(--text)]"
 					}`}
 				>
 					<Bone size={13} />
-					<span className="hidden md:inline">Skeleton</span>
+					<span className="hidden xl:inline">Skeleton</span>
 				</button>
 
 				<button
@@ -147,14 +150,29 @@ export function ViewportToolbar() {
 					onClick={() => setPickupMode(!pickupMode)}
 					aria-pressed={pickupMode}
 					title="Toggle 3D Pick-Up drag lift mode (Esc to exit)"
-					className={`inline-flex h-7 items-center gap-1 rounded-[4px] border px-2 text-[11.5px] font-bold tracking-[0.02em] transition ${
+					className={`inline-flex h-7 items-center gap-1 rounded-[4px] border px-1.5 text-[11px] font-bold tracking-[0.02em] transition ${
 						pickupMode
 							? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]"
 							: "border-transparent text-[var(--muted)] hover:bg-[var(--panel-subtle)] hover:text-[var(--text)]"
 					}`}
 				>
 					<Hand size={13} />
-					<span className="hidden md:inline">Pick-Up</span>
+					<span className="hidden xl:inline">Pick-Up</span>
+				</button>
+
+				<button
+					type="button"
+					onClick={() => setWalkDrawMode(!walkDrawMode)}
+					aria-pressed={walkDrawMode}
+					title="Draw interactive 3D walk path on floor/stage (Esc to exit)"
+					className={`inline-flex h-7 items-center gap-1 rounded-[4px] border px-1.5 text-[11px] font-bold tracking-[0.02em] transition ${
+						walkDrawMode
+							? "border-[var(--cyan)] bg-[var(--cyan)] text-black"
+							: "border-transparent text-[var(--muted)] hover:bg-[var(--panel-subtle)] hover:text-[var(--text)]"
+					}`}
+				>
+					<Route size={13} />
+					<span className="hidden md:inline">Walk Path</span>
 				</button>
 			</div>
 

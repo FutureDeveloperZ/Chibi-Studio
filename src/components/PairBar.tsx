@@ -1,4 +1,5 @@
-import { ArrowLeftRight, Link2, RotateCcw } from "lucide-react";
+import { ArrowLeftRight, Link2, Music2, RotateCcw } from "lucide-react";
+import { getBuiltInDanceMeta, isCustomDanceId } from "../engine/BuiltInDances";
 import { useStudioStore } from "../store/useStudioStore";
 import { VariantAvatar } from "./ActorPicker";
 
@@ -7,6 +8,7 @@ export function PairBar() {
 	const activeId = useStudioStore((s) => s.activeId);
 	const variantMap = useStudioStore((s) => s.variantMap);
 	const localModels = useStudioStore((s) => s.localModels);
+	const userDances = useStudioStore((s) => s.userDances);
 	const runtime = useStudioStore((s) => s.runtime);
 	const target = useStudioStore((s) => s.ui.target);
 
@@ -19,13 +21,19 @@ export function PairBar() {
 	if (!slot) return null;
 
 	const actorVariant = variantMap[slot.actor];
-	const motionVariant = variantMap[slot.motion];
+	const isDance = isCustomDanceId(slot.motion);
+	const danceMeta = isDance
+		? (getBuiltInDanceMeta(slot.motion) ??
+			userDances.find((d) => d.id === slot.motion))
+		: undefined;
+	const motionVariant = isDance ? undefined : variantMap[slot.motion];
 	const localActor = slot.actor.startsWith("local:") ? localModels[slot.actor] : undefined;
 	const localMotion = slot.motion.startsWith("local:") ? localModels[slot.motion] : undefined;
 
 	const actorName = actorVariant?.name ?? localActor?.name ?? slot.actor;
 	const actorSub = actorVariant ? actorVariant.id : localActor ? "LOCAL GLB" : slot.actor;
-	const motionName = motionVariant?.name ?? localMotion?.name ?? slot.motion;
+	const motionName =
+		danceMeta?.name ?? motionVariant?.name ?? localMotion?.name ?? slot.motion;
 
 	const isRetargeted = slot.actor !== slot.motion;
 	const slotRuntime = runtime[slot.id];
@@ -69,7 +77,7 @@ export function PairBar() {
 					{isRetargeted && (
 						<div className="flex shrink-0 items-center gap-1">
 							<span className="rounded border border-[var(--cyan)] bg-[var(--cyan-soft)] px-1.5 py-[1px] text-[9.5px] font-bold uppercase tracking-wider text-[var(--cyan)]">
-								RETARGET
+								{isDance ? "DANCE" : "RETARGET"}
 							</span>
 							<button
 								type="button"
@@ -135,7 +143,7 @@ export function PairBar() {
 					type="button"
 					onClick={() => {
 						setTarget("motion");
-						setLeftMode("motions");
+						setLeftMode(isDance ? "dances" : "motions");
 					}}
 					className={`flex min-w-0 flex-col gap-1 rounded border p-1.5 text-left transition ${
 						target === "motion"
@@ -153,19 +161,25 @@ export function PairBar() {
 									: "text-[var(--muted)]"
 							}`}
 						>
-							Motion B
+							{isDance ? "Dance" : "Motion B"}
 						</span>
 						<span className="text-[9px] uppercase tracking-wider text-[var(--muted)]">
-							Driver
+							{danceMeta ? `${danceMeta.bpm} BPM` : "Driver"}
 						</span>
 					</div>
 
 					<div className="flex min-w-0 items-center gap-1.5">
-						<VariantAvatar
-							variant={motionVariant}
-							localName={localMotion?.name}
-							size={30}
-						/>
+						{isDance ? (
+							<div className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded border border-[var(--cyan)]/50 bg-[var(--cyan-soft)] text-[var(--cyan)]">
+								<Music2 size={15} />
+							</div>
+						) : (
+							<VariantAvatar
+								variant={motionVariant}
+								localName={localMotion?.name}
+								size={30}
+							/>
+						)}
 						<div className="min-w-0 flex-1">
 							<div className="truncate text-[11.5px] font-bold leading-tight text-[var(--text)]">
 								{motionName}
@@ -176,7 +190,9 @@ export function PairBar() {
 								}`}
 							>
 								{slot.clipChain.length > 1 && <Link2 size={9} className="shrink-0" />}
-								<span className="truncate">{slot.clip || "idle"}</span>
+								<span className="truncate">
+									{isDance ? (danceMeta?.format.toUpperCase() ?? "DANCE") : (slot.clip || "idle")}
+								</span>
 							</div>
 						</div>
 					</div>
