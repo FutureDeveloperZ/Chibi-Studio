@@ -1,0 +1,140 @@
+.gitignore
+  h_0d2b7dea709e7c 1-5
+README.md
+  h_0d2b7dea709e7c 1-39
+bun.lock
+  h_0d2b7dea709e7c 1-383
+index.html
+  h_0d2b7dea709e7c 1-41
+package.json
+  h_0d2b7dea709e7c 1-33
+src/App.tsx
+  h_0d2b7dea709e7c 1-294
+src/components/ActorPicker.tsx
+  h_0d2b7dea709e7c 1-1204
+src/components/AdjustInspector.tsx
+  h_0d2b7dea709e7c 1-1200
+src/components/AxisSliders.tsx
+  h_0d2b7dea709e7c 1-138
+src/components/CastPanel.tsx
+  h_0d2b7dea709e7c 1-512
+src/components/ClipPicker.tsx
+  h_0d2b7dea709e7c 1-364
+src/components/CropOverlay.tsx
+  h_0d2b7dea709e7c 1-110
+src/components/ExportInspector.tsx
+  h_0d2b7dea709e7c 1-528
+src/components/ExportModal.tsx
+  h_0d2b7dea709e7c 1-251
+src/components/FooterBar.tsx
+  h_0d2b7dea709e7c 1-139
+src/components/GalleryBrowser.tsx
+  h_0d2b7dea709e7c 1-457
+src/components/GuideModal.tsx
+  h_0d2b7dea709e7c 1-379
+src/components/LeftDrawer.tsx
+  h_0d2b7dea709e7c 1-116
+src/components/LineupPanel.tsx
+  h_0d2b7dea709e7c 1-590
+src/components/MotionBrowser.tsx
+  h_0d2b7dea709e7c 1-760
+src/components/MusicPanel.tsx
+  h_0d2b7dea709e7c 1-492
+src/components/PairBar.tsx
+  h_0d2b7dea709e7c 1-197
+src/components/PropLibrary.tsx
+  h_0d2b7dea709e7c 1-622
+src/components/RightInspector.tsx
+  h_0d2b7dea709e7c 1-53
+src/components/StageControls.tsx
+  h_0d2b7dea709e7c 1-520
+src/components/TimelineDock.tsx
+  h_0d2b7dea709e7c 1-475
+src/components/TopBar.tsx
+  h_0d2b7dea709e7c 1-340
+src/components/Viewport3D.tsx
+  h_0d2b7dea709e7c 1-369
+src/components/ViewportToolbar.tsx
+  h_0d2b7dea709e7c 1-197
+src/components/dialogBackdrop.ts
+  h_0d2b7dea709e7c 1-56
+src/engine/FloorGrid.ts
+  h_0d2b7dea709e7c 1-195
+src/engine/ModelOrbitControls.ts
+  h_0d2b7dea709e7c 1-81
+src/engine/OutlineEffect.ts
+  h_0d2b7dea709e7c 1-304
+src/engine/PickupDrag.ts
+  h_0d2b7dea709e7c 1-351
+src/engine/PropManager.ts
+  h_0d2b7dea709e7c 1-646
+src/engine/SceneManager.ts
+  h_0d2b7dea709e7c 1-1346
+src/engine/SdpAnimator.ts
+  h_0d2b7dea709e7c 1-795
+src/engine/ShadingPipeline.ts
+  h_0d2b7dea709e7c 1-412
+src/engine/SkeletonOverlay.ts
+  h_0d2b7dea709e7c 1-246
+src/engine/SpringBoneSolver.ts
+  h_0d2b7dea709e7c 1-634
+src/engine/canonicalBones.ts
+  h_0d2b7dea709e7c 1-320
+src/export/StudioExporter.ts
+  h_0d2b7dea709e7c 1-608
+src/export/audioMux.ts
+  h_0d2b7dea709e7c 1-255
+src/export/exportSpec.ts
+  h_0d2b7dea709e7c 1-363
+src/export/mp4.ts
+  h_0d2b7dea709e7c 1-171
+src/export/webm.ts
+  h_0d2b7dea709e7c 1-816
+src/index.css
+  h_0d2b7dea709e7c 1-48
+src/main.tsx
+  h_0d2b7dea709e7c 1-14
+src/services/modelCache.ts
+  h_0d2b7dea709e7c 1-253
+src/services/nkasCatalog.ts
+  h_0d2b7dea709e7c 1-574
+src/services/nkasMedia.ts
+  h_0d2b7dea709e7c 1-180
+src/services/sdpLoader.ts
+  h_0d2b7dea709e7c 1-637
+src/services/urlState.ts
+  h_0d2b7dea709e7c 1-278
+src/store/useAudioStore.ts
+  h_0d2b7dea709e7c 1-132
+src/store/useExportStore.ts
+  h_0d2b7dea709e7c 1-111
+src/store/useStudioStore.ts
+  h_0d2b7dea709e7c 1-1023
+src/styles/enikk-studio.css
+  h_0d2b7dea709e7c 1-826
+src/types/sdp.ts
+  h_0d2b7dea709e7c 1-74
+src/types/studio.ts
+  h_0d2b7dea709e7c 1-308
+src/workers/gif.worker.ts
+  h_0d2b7dea709e7c 1-239
+src/workers/gifenc.d.ts
+  h_0d2b7dea709e7c 1-53
+src/workers/png.worker.ts
+  h_0d2b7dea709e7c 1-45
+tsconfig.json
+  h_0d2b7dea709e7c 1-20
+vite.config.ts
+  h_0d2b7dea709e7c 1-23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3ce646835c6ee243302053eddd9171505a5b724f",
+  "prompts": {},
+  "humans": {
+    "h_0d2b7dea709e7c": {
+      "author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    }
+  }
+}
