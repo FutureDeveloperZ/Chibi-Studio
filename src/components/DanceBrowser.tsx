@@ -19,6 +19,7 @@ import { BUILT_IN_DANCES, isCustomDanceId } from "../engine/BuiltInDances";
 import { importDanceFile } from "../engine/DanceRetargeter";
 import { detectTrackBpm } from "../services/beatSync";
 import { deleteUserDanceRecord } from "../services/customAssetStore";
+import { CommunityDanceLibrary } from "./CommunityDanceLibrary";
 import { jukeboxStreamUrl, useAudioStore } from "../store/useAudioStore";
 import { useStudioStore } from "../store/useStudioStore";
 import type { CustomDanceEntry, WalkPathLoopMode } from "../types/studio";
@@ -457,6 +458,13 @@ export function DanceBrowser() {
 						</div>
 					)}
 				</div>
+
+				{/* Community Library (Fortnite / PUBG / FFXIV / Mixamo / Uma Musume) */}
+				<CommunityDanceLibrary
+					query={query}
+					activeMotionId={activeMotionId}
+					onActivate={applyDanceToActive}
+				/>
 
 				{/* User Imported Dances */}
 				{filteredUser.length > 0 && (

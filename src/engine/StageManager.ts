@@ -6,6 +6,12 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import {
+	fetchLibraryStage,
+	isLibraryStageId,
+	libraryStagePackMeta,
+	type LibraryStageEntry,
+} from "../services/chibiLibrary";
+import {
 	getUserStageRecord,
 	saveUserStage,
 	sha12Hex,
@@ -83,6 +89,145 @@ interface WalkableSurface {
 	mesh: THREE.Mesh;
 	box: THREE.Box3;
 	normalMatrix: THREE.Matrix3;
+}
+
+// Forward baked-light shader for community 3D stages (S16 quantized UVs / 1024,
+// square-root `_rad` vertex radiance, dual diffuse blend, lightmap atlas, fog,
+// atmospheric scattering, and post tone-correction).
+const DS_STAGE_VERT = `
+precision highp float;
+uniform mat4 modelMatrix, modelViewMatrix, projectionMatrix;
+attribute vec3 position;
+attribute vec2 uv, uv1, uv2;
+attribute vec4 color;
+attribute vec4 _rad;
+varying vec2 vUv0, vUv1, vUv2;
+varying vec4 vCol;
+varying vec3 vRad, vWorld;
+void main() {
+	vUv0 = uv / 1024.0;
+	vUv1 = uv1 / 1024.0;
+#ifdef LM_ATLAS
+	vUv2 = uv2;
+#else
+	vUv2 = uv2 / 1024.0;
+#endif
+	vRad = _rad.rgb * _rad.rgb;
+#ifdef PACKED
+	vCol = vec4(1.0, 1.0, 1.0, _rad.a);
+#else
+	vCol = color;
+#endif
+	vec4 world = modelMatrix * vec4(position, 1.0);
+	vWorld = world.xyz;
+	gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`;
+
+const DS_STAGE_FRAG = `
+precision highp float;
+uniform vec3 cameraPosition;
+uniform sampler2D map, map2, lightMap;
+uniform vec3 dmc;
+uniform float radScale, exposure, shoulder, dim, opacity, skyDistance;
+uniform vec4 fogParams;
+uniform vec3 fogColor;
+uniform vec4 lsParams;
+uniform vec3 sunDir, sunColor, reflectance;
+uniform float lsBlend;
+uniform mat4 toneCorrect;
+varying vec2 vUv0, vUv1, vUv2;
+varying vec4 vCol;
+varying vec3 vRad, vWorld;
+void main() {
+	vec4 d = vec4(1.0);
+#ifdef HAS_MAP
+	d = texture2D(map, vUv0);
+#endif
+#ifdef HAS_MAP2
+	d = mix(d, texture2D(map2, vUv1), vCol.a);
+#endif
+	d.rgb *= dmc;
+	vec4 c = d;
+#if defined(UNLIT) && defined(PACKED)
+	c.rgb *= vRad * radScale;
+#endif
+#ifndef UNLIT
+	vec3 incoming = vRad * radScale;
+#ifdef HAS_LIGHTMAP
+	incoming += texture2D(lightMap, vUv2).rgb;
+#endif
+	c.rgb = d.rgb * incoming;
+#endif
+	c *= vCol;
+#ifdef ALPHA_TEST
+	if (c.a < 0.5) discard;
+#endif
+	vec3 toEye = cameraPosition - vWorld;
+	float dist = skyDistance > 0.0 ? skyDistance : length(toEye);
+	float f = clamp((dist - fogParams.x) / max(fogParams.y - fogParams.x, 1e-3), 0.0, 1.0);
+	f = min(f, fogParams.z);
+	f *= f;
+	c.rgb = mix(c.rgb, fogColor, f);
+	vec3 betaRayMie = vec3(0.00000695264823003256, 0.000011757209601555067, 0.000024379749829784592) * lsParams.x
+					+ vec3(0.0057405970869032425, 0.007399685656442677, 0.010514310340700878) * lsParams.y;
+	vec3 betaDashRay = vec3(4.149556250207996e-7, 7.017067593956183e-7, 0.0000014550591362827545) * lsParams.x;
+	vec3 betaDashMie = vec3(0.0013337874491672784, 0.0017344573631061092, 0.0024976186028727978) * lsParams.y;
+	float sd = dist * lsParams.w;
+	vec3 extinction = exp(-betaRayMie * sd * 1.4426950408889634);
+	float VoL = dot(normalize(toEye), sunDir);
+	float viewRay = 1.0 + VoL * VoL;
+	float g = lsParams.z;
+	float viewMie = (1.0 - g * g) / pow(max((-2.0 * g) * VoL + g + 1.0, 1e-4), 1.5);
+	vec3 inscatter = ((betaDashRay * viewRay + betaDashMie * viewMie) * sunColor * (vec3(1.0) - extinction)) / max(betaRayMie, vec3(1e-7));
+	c.rgb = mix(c.rgb, c.rgb * reflectance * extinction + inscatter, lsBlend);
+	c.rgb = (toneCorrect * vec4(c.rgb * exposure, 1.0)).rgb;
+	float peak = max(c.r, max(c.g, c.b));
+	if (shoulder > 0.0 && peak > shoulder)
+		c.rgb *= (shoulder + (1.0 - shoulder) * (1.0 - exp((shoulder - peak) / (1.0 - shoulder)))) / peak;
+	c.rgb = clamp(c.rgb * dim, 0.0, 1.0);
+#ifdef TRANSLUCENT
+	gl_FragColor = vec4(c.rgb, c.a * opacity);
+#else
+	gl_FragColor = vec4(c.rgb, opacity);
+#endif
+}`;
+
+const EQUIRECT_SKY_VERT = `
+precision highp float;
+uniform mat4 modelViewMatrix, projectionMatrix;
+attribute vec3 position;
+varying vec3 vDir;
+void main() {
+	vDir = position;
+	gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`;
+
+const EQUIRECT_SKY_FRAG = `
+precision highp float;
+uniform sampler2D skyMap;
+uniform vec4 fogParams;
+uniform vec3 fogColor;
+uniform float skyHaze, dim, opacity;
+varying vec3 vDir;
+void main() {
+	vec3 d = normalize(vDir);
+	vec2 uv = vec2(0.5 + atan(d.z, d.x) / 6.283185307179586, 0.5 + asin(clamp(d.y, -1.0, 1.0)) / 3.141592653589793);
+	vec3 c = texture2D(skyMap, uv).rgb;
+	float h = 1.0 - smoothstep(-0.02, skyHaze, d.y);
+	c = mix(c, fogColor, h * fogParams.z);
+	c = clamp(c * dim, 0.0, 1.0);
+	gl_FragColor = vec4(c, opacity);
+}`;
+
+interface DsMaterialExtras {
+	blend?: number;
+	unlit?: boolean;
+	dmc?: number[];
+	sky?: boolean;
+	packed?: boolean;
+	diffuse2?: number;
+	lightmap?: number;
+	lmAtlas?: boolean;
 }
 
 function makeSkyDome(
@@ -595,7 +740,27 @@ export class StageManager {
 	private skyTexture: THREE.Texture | null = null;
 	private activeId: string | null = null;
 	private activePackMeta: Stage3DPackMeta | null = null;
+	private activeLibraryEntry: LibraryStageEntry | null = null;
+	private usesBakedStageShader = false;
 	private animatedEmissives: THREE.MeshStandardMaterial[] = [];
+
+	// Shared uniforms for community baked-light 3D stages + equirect skybox
+	private readonly dsUniforms = {
+		radScale: { value: 4 },
+		exposure: { value: 1 },
+		shoulder: { value: 0 },
+		dim: { value: 1 },
+		opacity: { value: 1 },
+		fogParams: { value: new THREE.Vector4(25, 85, 1, 0) },
+		fogColor: { value: new THREE.Color(0x0e121c) },
+		lsParams: { value: new THREE.Vector4(1, 1, 0, 0) },
+		sunDir: { value: new THREE.Vector3(0.35, 0.85, 0.4).normalize() },
+		sunColor: { value: new THREE.Color(0, 0, 0) },
+		reflectance: { value: new THREE.Color(1, 1, 1) },
+		lsBlend: { value: 0 },
+		toneCorrect: { value: new THREE.Matrix4() },
+		skyHaze: { value: 0.1 },
+	};
 
 	// Auto-normalized base transform for arbitrary third-party game stages
 	private baseScale = 1;
@@ -614,6 +779,7 @@ export class StageManager {
 	private readonly fbxLoader = new FBXLoader();
 	private readonly objLoader = new OBJLoader();
 	private loadToken = 0;
+	private activeAbort: AbortController | null = null;
 
 	constructor() {
 		this.group.name = "EnikkStage3DHost";
@@ -642,15 +808,28 @@ export class StageManager {
 		onStatus?: (patch: Partial<Stage3DSettings>) => void,
 	): Promise<Stage3DPackMeta | null> {
 		const token = ++this.loadToken;
+		this.activeAbort?.abort();
+		this.activeAbort = null;
 		this.clearStage(scene);
 		this.activeId = stageId;
 
 		if (!stageId) {
-			onStatus?.({ status: "idle", error: undefined });
+			onStatus?.({
+				status: "idle",
+				error: undefined,
+				activeName: undefined,
+				loadedBytes: undefined,
+				totalBytes: undefined,
+			});
 			return null;
 		}
 
-		onStatus?.({ status: "loading", error: undefined });
+		onStatus?.({
+			status: "loading",
+			error: undefined,
+			loadedBytes: 0,
+			totalBytes: 0,
+		});
 
 		try {
 			if (isBuiltInStage3DId(stageId)) {
@@ -665,8 +844,91 @@ export class StageManager {
 				this.baseOffset.set(0, 0, 0);
 				this.stagePivot.add(built);
 				this.applySettings(settings, scene);
-				onStatus?.({ status: "ready", error: undefined });
+				onStatus?.({
+					status: "ready",
+					error: undefined,
+					activeName: BUILT_IN_STAGES_3D.find((s) => s.id === stageId)?.name,
+					loadedBytes: undefined,
+					totalBytes: undefined,
+				});
 				return null;
+			}
+
+			// Community library 3D stage (streamed from the /asset-library/ proxy, never stored)
+			if (isLibraryStageId(stageId)) {
+				const abort = new AbortController();
+				this.activeAbort = abort;
+				const runtime = await fetchLibraryStage(stageId, {
+					signal: abort.signal,
+					onProgress: (loaded, total, name) => {
+						if (token !== this.loadToken) return;
+						onStatus?.({
+							status: "loading",
+							activeName: name,
+							loadedBytes: loaded,
+							totalBytes: total,
+						});
+					},
+				});
+				if (token !== this.loadToken) return null;
+				if (!runtime) {
+					throw new Error("Stage not found in the community library.");
+				}
+				const gltf = await this.gltfLoader.parseAsync(runtime.glb, "");
+				const loadedObj = gltf.scene;
+				if (token !== this.loadToken) {
+					this.disposeObject(loadedObj);
+					return null;
+				}
+				const packMeta = libraryStagePackMeta(runtime.entry);
+				packMeta.skybox = {
+					...(packMeta.skybox ?? {}),
+					radius:
+						runtime.entry.skyRadius && runtime.entry.skyRadius > 0
+							? runtime.entry.skyRadius
+							: undefined,
+				};
+				this.activePackMeta = packMeta;
+				this.activeLibraryEntry = runtime.entry;
+
+				// Upgrade quantized S16 UV + `_rad` baked-light meshes to the native stage shader
+				const converted = await this.applyBakedStageShaders(loadedObj, gltf.parser);
+				if (token !== this.loadToken) {
+					this.disposeObject(loadedObj);
+					return null;
+				}
+				this.usesBakedStageShader = converted;
+
+				this.prepareImportedStage(loadedObj, packMeta);
+
+				if (runtime.skybox && token === this.loadToken) {
+					const skyRadius =
+						runtime.entry.skyRadius && runtime.entry.skyRadius > 0
+							? runtime.entry.skyRadius
+							: 600;
+					await this.mountEquirectSkybox(
+						runtime.skybox.buffer,
+						runtime.skybox.mime,
+						skyRadius,
+						converted,
+					);
+				}
+				if (token !== this.loadToken) {
+					this.disposeObject(loadedObj);
+					return null;
+				}
+
+				this.stageRoot = loadedObj;
+				this.stagePivot.add(loadedObj);
+				this.applySettings(settings, scene);
+				onStatus?.({
+					status: "ready",
+					error: undefined,
+					activeName: runtime.entry.name,
+					loadedBytes: undefined,
+					totalBytes: undefined,
+				});
+				return this.activePackMeta;
 			}
 
 			// User-imported 3D stage or Stage Pack from IndexedDB
@@ -698,7 +960,15 @@ export class StageManager {
 			this.prepareImportedStage(loadedObj, this.activePackMeta);
 
 			if (rec.skyboxBuffer) {
-				await this.mountEquirectSkybox(rec.skyboxBuffer, rec.skyboxMime ?? "image/webp");
+				const skyRadius =
+					this.activePackMeta?.skybox?.radius && this.activePackMeta.skybox.radius > 0
+						? this.activePackMeta.skybox.radius
+						: 140;
+				await this.mountEquirectSkybox(
+					rec.skyboxBuffer,
+					rec.skyboxMime ?? "image/webp",
+					skyRadius,
+				);
 			}
 
 			this.stageRoot = loadedObj;
@@ -708,14 +978,223 @@ export class StageManager {
 			return this.activePackMeta;
 		} catch (err) {
 			if (token !== this.loadToken) return null;
+			if (err instanceof DOMException && err.name === "AbortError") return null;
 			const message = err instanceof Error ? err.message : String(err);
 			console.error("[StageManager] Failed loading 3D stage:", err);
-			onStatus?.({ status: "error", error: message });
+			onStatus?.({
+				status: "error",
+				error: message,
+				loadedBytes: undefined,
+				totalBytes: undefined,
+			});
 			return null;
 		}
 	}
 
-	private async mountEquirectSkybox(buf: ArrayBuffer, mime: string): Promise<void> {
+	/**
+	 * Converts community library stage meshes (which carry quantized S16 `uv / 1024`,
+	 * square-root `_rad` vertex lighting, and `extras.ds` shader hints) into
+	 * `RawShaderMaterial` instances matching the original baked-light rendering pipeline.
+	 */
+	private async applyBakedStageShaders(
+		root: THREE.Object3D,
+		parser: { getDependency: (type: string, index: number) => Promise<unknown> },
+	): Promise<boolean> {
+		let hasBaked = false;
+		const meshes: THREE.Mesh[] = [];
+		root.traverse((obj) => {
+			if (!(obj instanceof THREE.Mesh)) return;
+			const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+			const ds = (mat?.userData as { ds?: DsMaterialExtras } | undefined)?.ds;
+			if (ds || obj.geometry?.getAttribute("_rad")) {
+				hasBaked = true;
+			}
+			meshes.push(obj);
+		});
+		if (!hasBaked) return false;
+
+		const texCache = new Map<number, Promise<THREE.Texture | null>>();
+		const getRawTex = (idx: number | undefined): Promise<THREE.Texture | null> => {
+			if (idx === undefined) return Promise.resolve(null);
+			let p = texCache.get(idx);
+			if (!p) {
+				p = parser
+					.getDependency("texture", idx)
+					.then((res) => {
+						const t = res as THREE.Texture | null;
+						if (!t) return null;
+						t.colorSpace = THREE.NoColorSpace;
+						t.wrapS = THREE.RepeatWrapping;
+						t.wrapT = THREE.RepeatWrapping;
+						t.anisotropy = 4;
+						t.needsUpdate = true;
+						return t;
+					})
+					.catch(() => null);
+				texCache.set(idx, p);
+			}
+			return p;
+		};
+
+		const buildMat = async (src: THREE.Material): Promise<THREE.RawShaderMaterial> => {
+			const ds = (src.userData as { ds?: DsMaterialExtras } | undefined)?.ds ?? {};
+			const std = src as THREE.MeshStandardMaterial;
+			const map = std.map ?? null;
+			if (map) {
+				map.colorSpace = THREE.NoColorSpace;
+				map.wrapS = THREE.RepeatWrapping;
+				map.wrapT = THREE.RepeatWrapping;
+				map.anisotropy = 4;
+				map.needsUpdate = true;
+			}
+			const [map2, lightMap] = await Promise.all([
+				getRawTex(ds.diffuse2),
+				getRawTex(ds.lightmap),
+			]);
+
+			const defines: Record<string, string> = {};
+			if (map) defines.HAS_MAP = "";
+			if (map2) defines.HAS_MAP2 = "";
+			if (lightMap) defines.HAS_LIGHTMAP = "";
+			if (ds.lmAtlas) defines.LM_ATLAS = "";
+			if (ds.packed) defines.PACKED = "";
+			if (ds.unlit) defines.UNLIT = "";
+			if (ds.blend === 1) defines.ALPHA_TEST = "";
+			if ((ds.blend ?? 0) >= 2) defines.TRANSLUCENT = "";
+
+			const dmc = ds.dmc && ds.dmc.length >= 3 ? ds.dmc : [1, 1, 1];
+			const mat = new THREE.RawShaderMaterial({
+				vertexShader: DS_STAGE_VERT,
+				fragmentShader: DS_STAGE_FRAG,
+				defines,
+				uniforms: {
+					...this.dsUniforms,
+					map: { value: map },
+					map2: { value: map2 },
+					lightMap: { value: lightMap },
+					dmc: { value: new THREE.Vector3(dmc[0], dmc[1], dmc[2]) },
+					skyDistance: { value: ds.sky ? 1400 : 0 },
+				},
+				side: src.side,
+				fog: false,
+			});
+
+			if (ds.blend === 2) {
+				mat.transparent = true;
+				mat.depthWrite = false;
+			} else if (ds.blend === 4) {
+				mat.transparent = true;
+				mat.depthWrite = false;
+				mat.blending = THREE.AdditiveBlending;
+			} else if (ds.blend === 5) {
+				mat.transparent = true;
+				mat.depthWrite = false;
+				mat.blending = THREE.SubtractiveBlending;
+			}
+			if (ds.sky) {
+				mat.depthWrite = false;
+			}
+			mat.userData.ds = ds;
+			mat.userData.solid = !mat.transparent && ds.blend !== 1;
+			return mat;
+		};
+
+		await Promise.all(
+			meshes.map(async (mesh) => {
+				const oldMats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+				const newMats = await Promise.all(oldMats.map((m) => buildMat(m)));
+				for (const old of oldMats) {
+					old.dispose();
+				}
+				mesh.material = Array.isArray(mesh.material) ? newMats : newMats[0];
+				if (mesh.parent?.name.toLowerCase() === "skydome") {
+					mesh.userData.isSky = true;
+					mesh.renderOrder = -900;
+					mesh.frustumCulled = false;
+				}
+			}),
+		);
+
+		return true;
+	}
+
+	private applyLibraryLook(entry: LibraryStageEntry, settings: Stage3DSettings): void {
+		const L = entry.look;
+		const u = this.dsUniforms;
+		u.radScale.value = typeof L?.radScale === "number" ? L.radScale : 4;
+		u.exposure.value = Math.max(0.25, Math.min(2.5, settings.exposure || 1));
+		u.shoulder.value = typeof L?.shoulder === "number" ? L.shoulder : 0;
+		u.dim.value = 1;
+		u.opacity.value = 1;
+
+		const rawFog = L?.fog;
+		const baseNear = typeof rawFog?.near === "number" ? rawFog.near : 25;
+		const baseFar = typeof rawFog?.far === "number" ? rawFog.far : 85;
+		const baseMax = typeof rawFog?.max === "number" ? rawFog.max : 1;
+
+		if (settings.fogEnabled) {
+			const densityNorm = Math.max(0.05, Math.min(1, (settings.fogDensity ?? 35) / 100));
+			const distMul = 0.35 / densityNorm;
+			const near = baseNear * distMul;
+			const far = Math.max(near + 1, baseFar * distMul);
+			const fogMax = Math.max(baseMax, 0.01);
+			u.fogParams.value.set(near, far, fogMax, 0);
+			// RawShaderMaterial operates in gamma space: read sRGB bytes directly
+			const c = new THREE.Color(settings.fogColor || "#0e121c").convertLinearToSRGB();
+			u.fogColor.value.setRGB(c.r, c.g, c.b);
+			u.skyHaze.value = Math.min(0.9, Math.max(0.03, (0.08 * 85) / far));
+		} else {
+			u.fogParams.value.set(baseNear, baseFar, 0, 0);
+			const c = new THREE.Color(settings.fogColor || "#0e121c").convertLinearToSRGB();
+			u.fogColor.value.setRGB(c.r, c.g, c.b);
+			u.skyHaze.value = 0.03;
+		}
+
+		const S = L?.scatter;
+		if (S) {
+			u.lsParams.value.set(
+				S.betaRay ?? 1,
+				S.betaMie ?? 1,
+				S.hgg ?? 0,
+				S.distanceMul ?? 0,
+			);
+			if (S.sunDir && S.sunDir.length >= 3) {
+				u.sunDir.value.set(S.sunDir[0], S.sunDir[1], S.sunDir[2]).normalize();
+			}
+			if (S.sunColor && S.sunColor.length >= 3) {
+				u.sunColor.value.setRGB(S.sunColor[0], S.sunColor[1], S.sunColor[2]);
+			}
+			if (S.reflectance && S.reflectance.length >= 3) {
+				u.reflectance.value.setRGB(S.reflectance[0], S.reflectance[1], S.reflectance[2]);
+			}
+			u.lsBlend.value = S.blend ?? 0;
+		} else {
+			u.lsBlend.value = 0;
+		}
+
+		if (L?.toneCorrect && L.toneCorrect.length === 4) {
+			const f = L.toneCorrect.flat();
+			if (f.length === 16) {
+				u.toneCorrect.value.set(
+					f[0], f[1], f[2], f[3],
+					f[4], f[5], f[6], f[7],
+					f[8], f[9], f[10], f[11],
+					f[12], f[13], f[14], f[15],
+				);
+			} else {
+				u.toneCorrect.value.identity();
+			}
+		} else {
+			u.toneCorrect.value.identity();
+		}
+	}
+
+	private async mountEquirectSkybox(
+		buf: ArrayBuffer,
+		mime: string,
+		radius = 140,
+		useHorizonHazeShader = false,
+	): Promise<void> {
 		const blob = new Blob([buf], { type: mime });
 		const url = URL.createObjectURL(blob);
 		try {
@@ -726,22 +1205,37 @@ export class StageManager {
 				el.src = url;
 			});
 			const tex = new THREE.Texture(img);
-			tex.colorSpace = THREE.SRGBColorSpace;
+			tex.colorSpace = useHorizonHazeShader ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+			tex.anisotropy = 4;
 			tex.mapping = THREE.EquirectangularReflectionMapping;
 			tex.needsUpdate = true;
 			this.skyTexture = tex;
 
+			const skyMat = useHorizonHazeShader
+				? new THREE.RawShaderMaterial({
+						vertexShader: EQUIRECT_SKY_VERT,
+						fragmentShader: EQUIRECT_SKY_FRAG,
+						side: THREE.BackSide,
+						depthWrite: false,
+						fog: false,
+						uniforms: {
+							...this.dsUniforms,
+							skyMap: { value: tex },
+						},
+					})
+				: new THREE.MeshBasicMaterial({
+						map: tex,
+						side: THREE.BackSide,
+						depthWrite: false,
+						fog: false,
+					});
+
 			const sky = new THREE.Mesh(
-				new THREE.SphereGeometry(140, 32, 20),
-				new THREE.MeshBasicMaterial({
-					map: tex,
-					side: THREE.BackSide,
-					depthWrite: false,
-					fog: false,
-				}),
+				new THREE.SphereGeometry(Math.max(10, radius), 48, 28),
+				skyMat,
 			);
 			sky.userData.isSky = true;
-			sky.renderOrder = -950;
+			sky.renderOrder = -1000;
 			sky.frustumCulled = false;
 			this.skyMesh = sky;
 			this.group.add(sky);
@@ -756,16 +1250,47 @@ export class StageManager {
 		);
 		const skyNodeName = packMeta?.skybox?.node?.toLowerCase();
 
+		const ignoreSkyMaterials = Boolean(
+			packMeta?.grounding?.ignoreMaterials?.includes("sky"),
+		);
+
 		root.traverse((obj) => {
 			if (!(obj instanceof THREE.Mesh)) return;
 			const lower = obj.name.toLowerCase();
-			if ((skyNodeName && lower.includes(skyNodeName)) || /skydome|skybox/.test(lower)) {
+			const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+			// Umadle stage GLBs store per-material shader hints in `extras.ds`.
+			const matDs = mats
+				.map(
+					(m) =>
+						(m?.userData as { ds?: { sky?: boolean; unlit?: boolean } } | undefined)?.ds,
+				)
+				.find(Boolean);
+			const isSkyMaterial = Boolean(matDs?.sky);
+			if (
+				isSkyMaterial ||
+				(skyNodeName && lower.includes(skyNodeName)) ||
+				/skydome|skybox/.test(lower)
+			) {
 				obj.userData.isSky = true;
 				obj.renderOrder = -900;
 				obj.frustumCulled = false;
 			}
-			if (ignoreNames.some((tok) => lower.includes(tok))) {
+			if (
+				ignoreNames.some((tok) => lower.includes(tok)) ||
+				(isSkyMaterial && ignoreSkyMaterials)
+			) {
 				obj.userData.ignoreGround = true;
+			}
+			for (const m of mats) {
+				const ds = (m?.userData as { ds?: { unlit?: boolean } } | undefined)?.ds;
+				if (ds?.unlit && m instanceof THREE.MeshStandardMaterial) {
+					// Approximate unlit/baked materials without replacing the loaded material.
+					m.emissive.set(0xffffff);
+					m.emissiveMap = m.map;
+					m.emissiveIntensity = 1;
+					m.metalness = 0;
+					m.roughness = 1;
+				}
 			}
 			obj.receiveShadow = !obj.userData.isSky;
 			// Ensure lighting works cleanly even if an imported OBJ/FBX lacked normals
@@ -890,28 +1415,34 @@ export class StageManager {
 		this.stagePivot.rotation.set(0, ((settings.rotationY || 0) - spawnYawDeg) * DEG2RAD, 0);
 		this.group.updateWorldMatrix(true, true);
 
-		// Stage exposure modulation on stage materials only (keeps chibi skin shading untouched)
-		const exp = Math.max(0.25, Math.min(2.5, settings.exposure || 1));
-		this.stageRoot.traverse((obj) => {
-			if (!(obj instanceof THREE.Mesh) || obj.userData.isSky) return;
-			const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-			for (const mat of mats) {
-				if (!mat || !("color" in mat)) continue;
-				const m = mat as THREE.MeshStandardMaterial;
-				if (!m.userData.baseColorHex) {
-					m.userData.baseColorHex = m.color.getHex();
-				}
-				m.color.setHex(m.userData.baseColorHex).multiplyScalar(exp);
-			}
-		});
-
-		// Fog
-		if (settings.fogEnabled) {
-			const densityNorm = Math.max(0, Math.min(100, settings.fogDensity ?? 35)) / 100;
-			const fogColor = new THREE.Color(settings.fogColor || "#0e121c");
-			scene.fog = new THREE.FogExp2(fogColor.getHex(), 0.002 + densityNorm * 0.032);
-		} else {
+		if (this.usesBakedStageShader && this.activeLibraryEntry) {
+			// Baked-light stages handle exposure, fog, scattering, and tone-correction in their shader
+			this.applyLibraryLook(this.activeLibraryEntry, settings);
 			scene.fog = null;
+		} else {
+			// Stage exposure modulation on standard stage materials only (keeps chibi skin shading untouched)
+			const exp = Math.max(0.25, Math.min(2.5, settings.exposure || 1));
+			this.stageRoot.traverse((obj) => {
+				if (!(obj instanceof THREE.Mesh) || obj.userData.isSky) return;
+				const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+				for (const mat of mats) {
+					if (!mat || !("color" in mat)) continue;
+					const m = mat as THREE.MeshStandardMaterial;
+					if (m.userData.baseColorHex === undefined) {
+						m.userData.baseColorHex = m.color.getHex();
+					}
+					m.color.setHex(m.userData.baseColorHex).multiplyScalar(exp);
+				}
+			});
+
+			// Fog
+			if (settings.fogEnabled) {
+				const densityNorm = Math.max(0, Math.min(100, settings.fogDensity ?? 35)) / 100;
+				const fogColor = new THREE.Color(settings.fogColor || "#0e121c");
+				scene.fog = new THREE.FogExp2(fogColor.getHex(), 0.002 + densityNorm * 0.032);
+			} else {
+				scene.fog = null;
+			}
 		}
 
 		this.rebuildWalkableSurfaces();
@@ -926,8 +1457,12 @@ export class StageManager {
 			if (!(obj instanceof THREE.Mesh)) return;
 			if (!obj.visible || obj.userData.isSky || obj.userData.ignoreGround) return;
 			const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-			if (mat && (mat.transparent || (mat as THREE.MeshStandardMaterial).alphaTest > 0.05)) {
-				return;
+			if (mat) {
+				if (mat.transparent) return;
+				if ((mat as THREE.MeshStandardMaterial).alphaTest > 0.05) return;
+				if (mat.userData.solid === false) return;
+				const uniforms = (mat as THREE.RawShaderMaterial).uniforms;
+				if (uniforms?.skyDistance?.value) return;
 			}
 			const box = new THREE.Box3().setFromObject(obj);
 			if (box.isEmpty()) return;
@@ -971,7 +1506,10 @@ export class StageManager {
 		return bestY ?? 0;
 	}
 
-	update(timeSec: number, beatPulse: number): void {
+	update(timeSec: number, beatPulse: number, camera?: THREE.Camera): void {
+		if (this.skyMesh && camera) {
+			this.skyMesh.position.copy(camera.position);
+		}
 		if (this.animatedEmissives.length === 0) return;
 		const pulse = 0.85 + 0.45 * beatPulse + 0.12 * Math.sin(timeSec * 2.2);
 		for (let i = 0; i < this.animatedEmissives.length; i++) {
@@ -980,6 +1518,7 @@ export class StageManager {
 	}
 
 	private disposeObject(root: THREE.Object3D): void {
+		const textures = new Set<THREE.Texture>();
 		root.traverse((obj) => {
 			if (obj instanceof THREE.Mesh) {
 				obj.geometry?.dispose();
@@ -987,16 +1526,24 @@ export class StageManager {
 				for (const mat of mats) {
 					if (!mat) continue;
 					for (const val of Object.values(mat)) {
-						if (val instanceof THREE.Texture) {
-							const img = val.image as { close?: () => void } | undefined;
-							if (typeof img?.close === "function") img.close();
-							val.dispose();
+						if (val instanceof THREE.Texture) textures.add(val);
+					}
+					const uniforms = (mat as THREE.RawShaderMaterial).uniforms;
+					if (uniforms) {
+						for (const key of ["map", "map2", "lightMap", "skyMap"]) {
+							const v = uniforms[key]?.value;
+							if (v instanceof THREE.Texture) textures.add(v);
 						}
 					}
 					mat.dispose();
 				}
 			}
 		});
+		for (const tex of textures) {
+			const img = tex.image as { close?: () => void } | undefined;
+			if (typeof img?.close === "function") img.close();
+			tex.dispose();
+		}
 	}
 
 	clearStage(scene?: THREE.Scene): void {
@@ -1017,12 +1564,16 @@ export class StageManager {
 		this.animatedEmissives = [];
 		this.walkableSurfaces = [];
 		this.activePackMeta = null;
+		this.activeLibraryEntry = null;
+		this.usesBakedStageShader = false;
 		this.activeId = null;
 		if (scene) scene.fog = null;
 	}
 
 	dispose(scene?: THREE.Scene): void {
 		this.loadToken++;
+		this.activeAbort?.abort();
+		this.activeAbort = null;
 		this.clearStage(scene);
 		this.dracoLoader.dispose();
 	}

@@ -46,6 +46,8 @@ export function Viewport3D() {
 	const walkDrawMode = useStudioStore((s) => s.ui.walkDrawMode);
 	const setWalkDrawMode = useStudioStore((s) => s.setWalkDrawMode);
 	const showViewfinder = useStudioStore((s) => s.exportSettings.showViewfinder);
+	const stageBackground = useStudioStore((s) => s.stage.background);
+	const stage3d = useStudioStore((s) => s.stage.stage3d);
 
 	const pushNotice = (kind: "ok" | "error", message: string) => {
 		setDropNotice({ kind, message });
@@ -407,6 +409,55 @@ export function Viewport3D() {
 							<span className="break-words">
 								{activeRuntime.error || `Failed to load ${packFileName} from NKAS`}
 							</span>
+						</div>
+					)}
+
+					{/* 3D Stage Streaming Progress / Error */}
+					{stageBackground === "stage3d" && stage3d.status === "loading" && (
+						<div className="mt-1 flex flex-col gap-1 border-t border-white/15 pt-1.5">
+							<div className="flex items-center justify-between gap-2 text-[10.5px]">
+								<span className="flex min-w-0 items-center gap-1.5 truncate text-[var(--accent)]">
+									<Loader2 size={11} className="shrink-0 animate-spin" />
+									<span className="truncate">
+										Streaming {stage3d.activeName || "3D stage"}
+										{stage3d.totalBytes && stage3d.totalBytes > 0
+											? ` (${formatMB(stage3d.loadedBytes ?? 0)} / ${formatMB(stage3d.totalBytes)} MB)`
+											: "…"}
+									</span>
+								</span>
+								{stage3d.totalBytes && stage3d.totalBytes > 0 ? (
+									<span className="enikk-mono shrink-0 text-[10px] font-bold text-[var(--cyan)]">
+										{Math.min(
+											100,
+											Math.round(((stage3d.loadedBytes ?? 0) / stage3d.totalBytes) * 100),
+										)}
+										%
+									</span>
+								) : null}
+							</div>
+							{stage3d.totalBytes && stage3d.totalBytes > 0 ? (
+								<div className="h-1 w-full overflow-hidden rounded-full bg-white/15">
+									<div
+										className="h-full rounded-full bg-gradient-to-r from-[var(--accent)] to-[var(--cyan)] transition-[width] duration-150"
+										style={{
+											width: `${Math.max(
+												4,
+												Math.min(
+													100,
+													Math.round(((stage3d.loadedBytes ?? 0) / stage3d.totalBytes) * 100),
+												),
+											)}%`,
+										}}
+									/>
+								</div>
+							) : null}
+						</div>
+					)}
+
+					{stageBackground === "stage3d" && stage3d.status === "error" && stage3d.error && (
+						<div className="mt-1 flex items-start gap-1.5 rounded-[4px] border border-[var(--danger)]/70 bg-[var(--danger-soft)] px-2 py-1 text-[10.5px] text-[#fda4af]">
+							<AlertTriangle size={12} className="mt-0.5 shrink-0" />
+							<span className="break-words">{stage3d.error}</span>
 						</div>
 					)}
 

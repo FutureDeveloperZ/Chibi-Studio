@@ -15,6 +15,7 @@ import {
 import { BUILT_IN_STAGES_3D, importStage3DFile } from "../engine/StageManager";
 import { deleteUserStageRecord } from "../services/customAssetStore";
 import { fetchGalleryAlbums, getGalleryImageUrl } from "../services/nkasMedia";
+import { CommunityStageLibrary } from "./CommunityStageLibrary";
 import { useStudioStore } from "../store/useStudioStore";
 
 const SCENE_BATCH_SIZE = 10;
@@ -490,6 +491,9 @@ export function GalleryBrowser() {
 							);
 						})}
 					</div>
+
+					{/* Community 3D Stage Library (umadle.me mirror) */}
+					<CommunityStageLibrary />
 
 					{/* Multi-Game 3D Stage & Stage Pack Importer */}
 					<div

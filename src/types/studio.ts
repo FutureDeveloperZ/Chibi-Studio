@@ -150,8 +150,13 @@ export interface Stage3DPackMeta {
 		ambient?: Vec3;
 	};
 	fog?: { enabled?: boolean; color?: string; near?: number; far?: number };
-	skybox?: { type?: "equirect" | "glb-node" | "none"; file?: string; node?: string };
-	grounding?: { walkableNames?: string[]; ignoreNames?: string[]; maxSlopeDeg?: number };
+	skybox?: { type?: "equirect" | "glb-node" | "none"; file?: string; node?: string; radius?: number };
+	grounding?: {
+		walkableNames?: string[];
+		ignoreNames?: string[];
+		ignoreMaterials?: string[];
+		maxSlopeDeg?: number;
+	};
 }
 
 export interface CustomStage3DEntry {
@@ -174,6 +179,9 @@ export interface Stage3DSettings {
 	fogColor: string;
 	fogDensity: number; // 0..100
 	activeSpawnId: string | null;
+	activeName?: string;
+	loadedBytes?: number;
+	totalBytes?: number;
 	status: "idle" | "loading" | "ready" | "error";
 	error?: string;
 }

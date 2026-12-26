@@ -202,7 +202,7 @@ export function buildCanonicalRestSkeleton(): {
 // ── Naming-Agnostic Humanoid Bone Classifier ──────────────────────────────────
 
 const EXCLUDE_BONE_RE =
-	/(?:twist|roll|nub|helper|dummy|ik|fk|jiggle|skirt|hair|tail|bust|breast|boob|weapon|prop|eye|brow|mouth|jaw|lip|tongue|cheek|ear|wing|cape|coat|jacket|ribbon|collar|cloth|socket|effect|camera|light)/i;
+	/(?:twist|roll|nub|helper|dummy|attach|ik|fk|jiggle|skirt|hair|tail|bust|breast|boob|weapon|prop|eye|brow|mouth|jaw|lip|tongue|cheek|ear|wing|cape|coat|jacket|ribbon|collar|cloth|socket|effect|camera|light)/i;
 
 function normalizeImportBoneName(raw: string): string {
 	return raw
@@ -271,7 +271,7 @@ function classifyImportedBone(raw: string): CanonRole | null {
 		if (/(?:clavicle|collar|shoulder)/.test(norm) && !/upper|arm/.test(norm)) {
 			return `${pre}Clavicle` as CanonRole;
 		}
-		if (/(?:upper_?arm|up_?arm|humerus|shoulder_?arm|^arm$|_arm$)/.test(norm)) {
+		if (/(?:upper_?arm|up_?arm|humerus|shoulder_?arm|(?:^|_)arm(?:_|\d|$))/.test(norm)) {
 			return `${pre}UpperArm` as CanonRole;
 		}
 		if (/(?:fore_?arm|lower_?arm|elbow|radius)/.test(norm)) {
@@ -878,7 +878,21 @@ function buildOrthonormalFrame(along: THREE.Vector3, refHint: THREE.Vector3): TH
 const sourceCache = new Map<string, ParsedDanceSource>();
 const retargetCache = new WeakMap<ParsedChibiInstance, Map<string, RetargetedDanceClip>>();
 
-export async function importDanceFile(file: File): Promise<{
+export interface ImportDanceOptions {
+	/** Override the generated `dance:user:<hash>` id (used by the community library for stable ids). */
+	id?: string;
+	/** Pretty display name shown in browsers instead of the file name. */
+	displayName?: string;
+	/** Extra searchable tags. */
+	tags?: string[];
+	/** Normalized 0..1 energy hint. */
+	energy?: number;
+}
+
+export async function importDanceFile(
+	file: File,
+	opts?: ImportDanceOptions,
+): Promise<{
 	meta: CustomDanceEntry;
 	source: ParsedDanceSource;
 }> {
@@ -896,9 +910,12 @@ export async function importDanceFile(file: File): Promise<{
 	}
 
 	const buf = await file.arrayBuffer();
-	const hash = await sha12Hex(buf);
-	const id = `dance:user:${hash}`;
-	const cleanName = file.name.replace(/\.(vmd|bvh|fbx|glb|gltf)$/i, "").trim() || "Custom Dance";
+	const hash = opts?.id ? "" : await sha12Hex(buf);
+	const id = opts?.id ?? `dance:user:${hash}`;
+	const cleanName =
+		opts?.displayName?.trim() ||
+		file.name.replace(/\.(vmd|bvh|fbx|glb|gltf)$/i, "").trim() ||
+		"Custom Dance";
 
 	const source =
 		format === "vmd"
@@ -912,8 +929,8 @@ export async function importDanceFile(file: File): Promise<{
 		format,
 		bpm: source.bpm,
 		duration: source.duration,
-		tags: [format.toUpperCase(), "imported"],
-		energy: 0.75,
+		tags: opts?.tags?.length ? [format.toUpperCase(), ...opts.tags] : [format.toUpperCase(), "imported"],
+		energy: opts?.energy ?? 0.75,
 		bytes: buf.byteLength,
 		createdAt: Date.now(),
 	};

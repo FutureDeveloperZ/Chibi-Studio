@@ -516,7 +516,7 @@ export class SceneManager {
 			trackPt,
 		);
 
-		this.stageManager.update(timeSec, beatClock.pulse);
+		this.stageManager.update(timeSec, beatClock.pulse, this.camera);
 		this.stageFx.update(
 			timeSec,
 			beatClock.pulse,
@@ -549,6 +549,14 @@ export class SceneManager {
 		this.keyLight.castShadow = stage.shadow && stage.shading !== "wireframe";
 
 		// Background & 3D Stage sync
+		// 3D stages can span hundreds of metres (plus sky domes), so widen the far plane
+		// while a stage is active and tighten it back for the default studio grid.
+		const desiredFar = stage.background === "stage3d" ? 5000 : 120;
+		if (Math.abs(this.camera.far - desiredFar) > 0.01) {
+			this.camera.far = desiredFar;
+			this.camera.updateProjectionMatrix();
+		}
+
 		const desiredStage3dId =
 			stage.background === "stage3d" ? stage.stage3d.activeId : null;
 		if (desiredStage3dId !== this.lastStage3dId) {
@@ -1587,7 +1595,7 @@ export class SceneManager {
 			this.controls,
 			trackPt,
 		);
-		this.stageManager.update(timeSec, beatClock.pulse);
+		this.stageManager.update(timeSec, beatClock.pulse, this.camera);
 		this.stageFx.update(
 			timeSec,
 			beatClock.pulse,
