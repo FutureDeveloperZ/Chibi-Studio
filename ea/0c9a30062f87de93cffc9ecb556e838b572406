@@ -1,0 +1,28 @@
+src/App.tsx
+  h_0d2b7dea709e7c 2,32,358,364-365
+src/components/DanceBrowser.tsx
+  h_0d2b7dea709e7c 97-126
+src/components/DirectorTimeline.tsx
+  h_0d2b7dea709e7c 1-2365
+src/components/TimelineDock.tsx
+  h_0d2b7dea709e7c 18,230,383,393
+src/engine/DirectorEngine.ts
+  h_0d2b7dea709e7c 1-13,16-158,162-185,189,200-201,206,208-209,212-414,419-442,452-455,464-472,474-477
+src/engine/SceneManager.ts
+  h_0d2b7dea709e7c 28-36,147-149,231,577-606,630-637,642,1173-1185,1292-1298,1310-1311,1318,1328,1330,1332,1336-1338,1347,1351,1353-1362,1417-1476,1795-1809,1820-1825,1830
+src/store/useStudioStore.ts
+  h_0d2b7dea709e7c 13,26,34,37,39,41,143-159,428-432,435-453,501,877-909,1099-1132,1276-1288,1290-1291,1293-1330,1332-1334,1339-1360,1384-1619,1703,1718,1752-1754
+src/types/studio.ts
+  h_0d2b7dea709e7c 223-233,241-244,248-306,308,310-314,316-321,541
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ea0c9a30062f87de93cffc9ecb556e838b572406",
+  "prompts": {},
+  "humans": {
+    "h_0d2b7dea709e7c": {
+      "author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    }
+  }
+}
