@@ -1,0 +1,197 @@
+import {
+	Bone,
+	Hand,
+	Maximize,
+	MousePointer2,
+	Move,
+	PanelLeftClose,
+	PanelLeftOpen,
+	PanelRightClose,
+	PanelRightOpen,
+	RotateCcw,
+	RotateCw,
+	User,
+} from "lucide-react";
+import { useStudioStore } from "../store/useStudioStore";
+import type { CameraPreset, GizmoMode } from "../types/studio";
+
+const GIZMO_ITEMS: {
+	mode: GizmoMode;
+	label: string;
+	shortcut: string;
+	Icon: typeof Move;
+}[] = [
+	{ mode: "move", label: "Move", shortcut: "W", Icon: Move },
+	{ mode: "rotate", label: "Rotate", shortcut: "E", Icon: RotateCw },
+	{ mode: "scale", label: "Scale", shortcut: "R", Icon: Maximize },
+	{ mode: "off", label: "Off", shortcut: "Esc", Icon: MousePointer2 },
+];
+
+const CAMERA_ITEMS: { preset: CameraPreset; label: string; title: string }[] = [
+	{ preset: "front", label: "Front", title: "Front camera view" },
+	{ preset: "threeQuarter", label: "3/4", title: "Three-quarter hero view" },
+	{ preset: "face", label: "Face", title: "Close-up face view" },
+	{ preset: "reset", label: "Reset", title: "Reset camera view" },
+];
+
+export function ViewportToolbar() {
+	const leftOpen = useStudioStore((s) => s.ui.leftOpen);
+	const rightOpen = useStudioStore((s) => s.ui.rightOpen);
+	const widen = useStudioStore((s) => s.ui.widen);
+	const gizmo = useStudioStore((s) => s.ui.gizmo);
+	const skeleton = useStudioStore((s) => s.ui.skeleton);
+	const pickupMode = useStudioStore((s) => s.ui.pickupMode);
+
+	const setLeftOpen = useStudioStore((s) => s.setLeftOpen);
+	const setRightOpen = useStudioStore((s) => s.setRightOpen);
+	const setWiden = useStudioStore((s) => s.setWiden);
+	const setGizmo = useStudioStore((s) => s.setGizmo);
+	const setSkeleton = useStudioStore((s) => s.setSkeleton);
+	const setPickupMode = useStudioStore((s) => s.setPickupMode);
+	const triggerCameraPreset = useStudioStore((s) => s.triggerCameraPreset);
+
+	const isLeftVisible = !widen && leftOpen;
+	const isRightVisible = !widen && rightOpen;
+
+	const handleToggleLeft = () => {
+		if (widen) {
+			setWiden(false);
+			setLeftOpen(true);
+		} else {
+			setLeftOpen(!leftOpen);
+		}
+	};
+
+	const handleToggleRight = () => {
+		if (widen) {
+			setWiden(false);
+			setRightOpen(true);
+		} else {
+			setRightOpen(!rightOpen);
+		}
+	};
+
+	return (
+		<div
+			className="pointer-events-none absolute inset-x-3 top-3 z-10 flex flex-wrap items-center justify-between gap-2"
+			role="toolbar"
+			aria-label="Viewport tools"
+		>
+			{/* Left Cluster: Drawer toggle + Transform Gizmos + Rig Helpers */}
+			<div className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-[6px] border border-[var(--card-border)] bg-[var(--panel-glass)] p-1 shadow-[0_8px_24px_rgb(0_0_0/28%)] backdrop-blur-md">
+				<button
+					type="button"
+					onClick={handleToggleLeft}
+					aria-pressed={isLeftVisible}
+					title={isLeftVisible ? "Collapse left drawer" : "Expand left drawer"}
+					className={`inline-flex h-7 w-7 items-center justify-center rounded-[4px] border text-[11px] transition ${
+						isLeftVisible
+							? "border-[var(--line)] bg-[var(--panel-subtle)] text-[var(--text)]"
+							: "border-transparent text-[var(--muted)] hover:bg-[var(--panel-subtle)] hover:text-[var(--text)]"
+					}`}
+				>
+					{isLeftVisible ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
+				</button>
+
+				<span className="mx-0.5 h-4 w-px bg-[var(--line)]" aria-hidden="true" />
+
+				{/* Transform Gizmos */}
+				<div className="flex items-center gap-0.5" role="group" aria-label="Transform gizmo">
+					{GIZMO_ITEMS.map(({ mode, label, shortcut, Icon }) => {
+						const active = gizmo === mode;
+						return (
+							<button
+								key={mode}
+								type="button"
+								onClick={() => setGizmo(mode)}
+								aria-pressed={active}
+								title={`${label} (${shortcut})`}
+								className={`inline-flex h-7 items-center gap-1 rounded-[4px] border px-2 text-[11.5px] font-bold tracking-[0.02em] transition ${
+									active
+										? mode === "off"
+											? "border-[var(--card-border)] bg-[var(--panel-subtle)] text-[var(--text)]"
+											: "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]"
+										: "border-transparent text-[var(--muted)] hover:bg-[var(--panel-subtle)] hover:text-[var(--text)]"
+								}`}
+							>
+								<Icon size={13} />
+								<span className="hidden sm:inline">{label}</span>
+								<kbd className="hidden rounded bg-black/15 px-1 text-[9.5px] opacity-75 md:inline">
+									{shortcut}
+								</kbd>
+							</button>
+						);
+					})}
+				</div>
+
+				<span className="mx-0.5 h-4 w-px bg-[var(--line)]" aria-hidden="true" />
+
+				{/* Skeleton X-Ray & 3D Pick-Up */}
+				<button
+					type="button"
+					onClick={() => setSkeleton(!skeleton)}
+					aria-pressed={skeleton}
+					title="Toggle skeleton X-ray overlay"
+					className={`inline-flex h-7 items-center gap-1 rounded-[4px] border px-2 text-[11.5px] font-bold tracking-[0.02em] transition ${
+						skeleton
+							? "border-[var(--cyan)] bg-[var(--cyan-soft)] text-[var(--cyan)]"
+							: "border-transparent text-[var(--muted)] hover:bg-[var(--panel-subtle)] hover:text-[var(--text)]"
+					}`}
+				>
+					<Bone size={13} />
+					<span className="hidden md:inline">Skeleton</span>
+				</button>
+
+				<button
+					type="button"
+					onClick={() => setPickupMode(!pickupMode)}
+					aria-pressed={pickupMode}
+					title="Toggle 3D Pick-Up drag lift mode (Esc to exit)"
+					className={`inline-flex h-7 items-center gap-1 rounded-[4px] border px-2 text-[11.5px] font-bold tracking-[0.02em] transition ${
+						pickupMode
+							? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]"
+							: "border-transparent text-[var(--muted)] hover:bg-[var(--panel-subtle)] hover:text-[var(--text)]"
+					}`}
+				>
+					<Hand size={13} />
+					<span className="hidden md:inline">Pick-Up</span>
+				</button>
+			</div>
+
+			{/* Right Cluster: Quick Camera Presets + Right Inspector toggle */}
+			<div className="pointer-events-auto flex items-center gap-1 rounded-[6px] border border-[var(--card-border)] bg-[var(--panel-glass)] p-1 shadow-[0_8px_24px_rgb(0_0_0/28%)] backdrop-blur-md">
+				<div className="flex items-center gap-0.5" role="group" aria-label="Camera presets">
+					{CAMERA_ITEMS.map(({ preset, label, title }) => (
+						<button
+							key={preset}
+							type="button"
+							onClick={() => triggerCameraPreset(preset)}
+							title={title}
+							className="inline-flex h-7 items-center gap-1 rounded-[4px] border border-transparent px-2 text-[11.5px] font-bold tracking-[0.02em] text-[var(--muted)] transition hover:border-[var(--line)] hover:bg-[var(--panel-subtle)] hover:text-[var(--text)]"
+						>
+							{preset === "face" && <User size={12} />}
+							{preset === "reset" && <RotateCcw size={12} />}
+							<span>{label}</span>
+						</button>
+					))}
+				</div>
+
+				<span className="mx-0.5 h-4 w-px bg-[var(--line)]" aria-hidden="true" />
+
+				<button
+					type="button"
+					onClick={handleToggleRight}
+					aria-pressed={isRightVisible}
+					title={isRightVisible ? "Collapse right inspector" : "Expand right inspector"}
+					className={`inline-flex h-7 w-7 items-center justify-center rounded-[4px] border text-[11px] transition ${
+						isRightVisible
+							? "border-[var(--line)] bg-[var(--panel-subtle)] text-[var(--text)]"
+							: "border-transparent text-[var(--muted)] hover:bg-[var(--panel-subtle)] hover:text-[var(--text)]"
+					}`}
+				>
+					{isRightVisible ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />}
+				</button>
+			</div>
+		</div>
+	);
+}

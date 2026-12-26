@@ -1,0 +1,795 @@
+import * as THREE from "three";
+import { getAutoChainForClip, pickDefaultIdleClip } from "../services/nkasCatalog";
+import { getClipFloatData } from "../services/sdpLoader";
+import type { LoadedSdpPack, ParsedChibiInstance, SdpClipEntry } from "../types/sdp";
+import type { Slot } from "../types/studio";
+import {
+	canonicalBoneKey,
+	isHipsBone,
+	mirrorBonePath,
+	resolveMixerRegion,
+} from "./canonicalBones";
+
+const DEG2RAD = Math.PI / 180;
+
+interface PackBoneLookup {
+	pack: LoadedSdpPack;
+	byExactPath: Map<string, number>;
+	byCanonical: Map<string, number>;
+	estimatedHipsHeight: number;
+}
+
+interface ClipChannelMap {
+	entry: SdpClipEntry;
+	data: Float32Array;
+	/** sourceBoneIdx -> [posChannel, quatChannel, scaleChannel] */
+	byBoneIdx: Map<
+		number,
+		{
+			pos?: [isConst: boolean, floatOff: number];
+			quat?: [isConst: boolean, floatOff: number];
+			scale?: [isConst: boolean, floatOff: number];
+		}
+	>;
+}
+
+interface BoundBoneMapping {
+	targetPath: string;
+	targetNode: THREE.Object3D;
+	canonical: string;
+	isHips: boolean;
+	allowCrossPos: boolean;
+	allowCrossScale: boolean;
+	sourceIdx: number;
+}
+
+export interface ActiveClipResolution {
+	clipName: string;
+	localTime: number;
+	clipDuration: number;
+	totalDuration: number;
+	sequence: string[];
+	clipIndex: number;
+}
+
+const packLookupCache = new WeakMap<LoadedSdpPack, PackBoneLookup>();
+const packClipChannelCache = new WeakMap<LoadedSdpPack, Map<string, ClipChannelMap>>();
+
+function getPackLookup(pack: LoadedSdpPack): PackBoneLookup {
+	let cached = packLookupCache.get(pack);
+	if (cached) return cached;
+
+	const byExactPath = new Map<string, number>();
+	const byCanonical = new Map<string, number>();
+
+	for (let i = 0; i < pack.hdr.bones.length; i++) {
+		const bp = pack.hdr.bones[i];
+		byExactPath.set(bp, i);
+		const canon = canonicalBoneKey(bp);
+		if (canon && !byCanonical.has(canon)) {
+			byCanonical.set(canon, i);
+		}
+	}
+
+	// Estimate pelvis height from default idle clip's hips position channel
+	let estimatedHipsHeight = 0.76;
+	const hipsIdx =
+		(pack.hdr.hips ? byExactPath.get(pack.hdr.hips) : undefined) ??
+		byCanonical.get("bip001 pelvis");
+	if (hipsIdx !== undefined) {
+		const clipNames = Object.keys(pack.hdr.clips);
+		const idleName = pickDefaultIdleClip(pack.variantId, clipNames);
+		const idleData = idleName ? getClipFloatData(pack, idleName) : null;
+		if (idleData) {
+			for (const [bi, prop, _cst, off] of idleData.entry.channels) {
+				if (bi === hipsIdx && prop === 0) {
+					const x = idleData.data[off];
+					const y = idleData.data[off + 1];
+					const z = idleData.data[off + 2];
+					const mag = Math.hypot(x, y, z);
+					if (mag > 0.15 && mag < 3.0) {
+						estimatedHipsHeight = mag;
+					}
+					break;
+				}
+			}
+		}
+	}
+
+	cached = { pack, byExactPath, byCanonical, estimatedHipsHeight };
+	packLookupCache.set(pack, cached);
+	return cached;
+}
+
+function getClipChannelMap(pack: LoadedSdpPack, clipName: string): ClipChannelMap | null {
+	let mapForPack = packClipChannelCache.get(pack);
+	if (!mapForPack) {
+		mapForPack = new Map();
+		packClipChannelCache.set(pack, mapForPack);
+	}
+	const existing = mapForPack.get(clipName);
+	if (existing) return existing;
+
+	const fetched = getClipFloatData(pack, clipName);
+	if (!fetched) return null;
+
+	const byBoneIdx: ClipChannelMap["byBoneIdx"] = new Map();
+	for (const [boneIdx, prop, isConst, floatOff] of fetched.entry.channels) {
+		let entry = byBoneIdx.get(boneIdx);
+		if (!entry) {
+			entry = {};
+			byBoneIdx.set(boneIdx, entry);
+		}
+		if (prop === 0) entry.pos = [!!isConst, floatOff];
+		else if (prop === 1) entry.quat = [!!isConst, floatOff];
+		else if (prop === 2) entry.scale = [!!isConst, floatOff];
+	}
+
+	const built: ClipChannelMap = {
+		entry: fetched.entry,
+		data: fetched.data,
+		byBoneIdx,
+	};
+	mapForPack.set(clipName, built);
+	return built;
+}
+
+function buildOverridesSignature(slot: Slot): string {
+	const entries = Object.entries(slot.rig.overrides);
+	if (entries.length === 0) return "";
+	let sig = "";
+	for (let i = 0; i < entries.length; i++) {
+		const [path, ov] = entries[i];
+		if (ov.source || ov.muted) {
+			sig += `${path}=${ov.source ?? ""}:${ov.muted ? 1 : 0};`;
+		}
+	}
+	return sig;
+}
+
+export class SdpAnimator {
+	private readonly instance: ParsedChibiInstance;
+	private motionPack: LoadedSdpPack | null;
+
+	private readonly targetBoneSet: Set<string>;
+	private readonly targetCanonToPath = new Map<string, string>();
+	private readonly hipsPath: string | null;
+	private readonly actorEstimatedHipsHeight: number;
+
+	// Local GLB AnimationMixer support
+	private glbMixer: THREE.AnimationMixer | null = null;
+	private glbActiveClipName: string | null = null;
+	private glbActiveAction: THREE.AnimationAction | null = null;
+
+	// Cached mapping for motionB and actorA packs
+	private motionMappingKey = "";
+	private motionMapping: BoundBoneMapping[] = [];
+	private actorMappingKey = "";
+	private actorMapping: BoundBoneMapping[] = [];
+	private readonly animatedBonesOut = new Set<string>();
+
+	// Reusable scratch objects (zero per-frame heap churn)
+	private readonly q0 = new THREE.Quaternion();
+	private readonly q1 = new THREE.Quaternion();
+	private readonly qTmp = new THREE.Quaternion();
+	private readonly qOffset = new THREE.Quaternion();
+	private readonly qParentWorld = new THREE.Quaternion();
+	private readonly qParentInv = new THREE.Quaternion();
+	private readonly qWorldDelta = new THREE.Quaternion();
+	private readonly eulerTmp = new THREE.Euler(0, 0, 0, "XYZ");
+	private readonly v0 = new THREE.Vector3();
+	private readonly vForward = new THREE.Vector3();
+	private readonly vSpine = new THREE.Vector3();
+	private readonly vShoulder = new THREE.Vector3();
+	private readonly vElbow = new THREE.Vector3();
+	private readonly vRel = new THREE.Vector3();
+	private readonly vTestPos = new THREE.Vector3();
+	private readonly vTestNeg = new THREE.Vector3();
+
+	constructor(instance: ParsedChibiInstance, motionPack: LoadedSdpPack | null) {
+		this.instance = instance;
+		this.motionPack = motionPack;
+		this.targetBoneSet = new Set(instance.bonePaths);
+
+		for (const p of instance.bonePaths) {
+			const canon = canonicalBoneKey(p);
+			if (canon && !this.targetCanonToPath.has(canon)) {
+				this.targetCanonToPath.set(canon, p);
+			}
+		}
+
+		this.hipsPath =
+			instance.pack?.hdr.hips ??
+			this.targetCanonToPath.get("bip001 pelvis") ??
+			null;
+
+		this.actorEstimatedHipsHeight = instance.pack
+			? getPackLookup(instance.pack).estimatedHipsHeight
+			: instance.hipsRestHeight || 0.76;
+
+		if (!instance.pack && instance.glbAnimations.length > 0) {
+			this.glbMixer = new THREE.AnimationMixer(instance.scene);
+		}
+	}
+
+	setMotionPack(motionPack: LoadedSdpPack | null): void {
+		if (this.motionPack === motionPack) return;
+		this.motionPack = motionPack;
+		this.motionMappingKey = "";
+		this.motionMapping = [];
+	}
+
+	getMotionPack(): LoadedSdpPack | null {
+		return this.motionPack;
+	}
+
+	getAvailableClips(): string[] {
+		if (this.motionPack) {
+			return Object.keys(this.motionPack.hdr.clips);
+		}
+		if (this.instance.glbAnimations.length > 0) {
+			return this.instance.glbAnimations.map((c) => c.name);
+		}
+		return [];
+	}
+
+	getClipDuration(clipName: string): number {
+		if (this.motionPack) {
+			const entry = this.motionPack.hdr.clips[clipName];
+			if (entry) return Math.max(entry.duration, 1 / 30);
+		}
+		const glbClip = this.instance.glbAnimations.find((c) => c.name === clipName);
+		if (glbClip) return Math.max(glbClip.duration, 1 / 30);
+		return 1.2;
+	}
+
+	resolveClipSequence(slot: Slot, chainSequence: boolean): string[] {
+		const available = this.getAvailableClips();
+		if (available.length === 0) return [];
+
+		if (slot.clipChain.length > 0) {
+			const valid = slot.clipChain.filter((c) => available.includes(c));
+			if (valid.length > 0) return valid;
+		}
+
+		const motionId = this.motionPack?.variantId ?? this.instance.variantId;
+		const baseClip = available.includes(slot.clip)
+			? slot.clip
+			: pickDefaultIdleClip(motionId, available);
+
+		if (!baseClip) return [available[0]];
+
+		if (chainSequence) {
+			const auto = getAutoChainForClip(baseClip, available);
+			if (auto.length > 0) return auto;
+		}
+
+		return [baseClip];
+	}
+
+	getTotalDuration(slot: Slot, chainSequence: boolean): number {
+		const seq = this.resolveClipSequence(slot, chainSequence);
+		if (seq.length === 0) return 1.2;
+		let total = 0;
+		for (const name of seq) {
+			total += this.getClipDuration(name);
+		}
+		return Math.max(total, 1 / 30);
+	}
+
+	resolveActiveClip(
+		globalTime: number,
+		slot: Slot,
+		chainSequence: boolean,
+	): ActiveClipResolution | null {
+		const sequence = this.resolveClipSequence(slot, chainSequence);
+		if (sequence.length === 0) return null;
+
+		const durations = sequence.map((name) => this.getClipDuration(name));
+		let totalDuration = 0;
+		for (const d of durations) totalDuration += d;
+		totalDuration = Math.max(totalDuration, 1 / 30);
+
+		const clampedGlobal = Math.max(0, Math.min(globalTime, totalDuration));
+		let acc = 0;
+		for (let i = 0; i < sequence.length; i++) {
+			const dur = durations[i];
+			if (i === sequence.length - 1 || clampedGlobal < acc + dur) {
+				return {
+					clipName: sequence[i],
+					localTime: Math.max(0, Math.min(clampedGlobal - acc, dur)),
+					clipDuration: dur,
+					totalDuration,
+					sequence,
+					clipIndex: i,
+				};
+			}
+			acc += dur;
+		}
+
+		const lastIdx = sequence.length - 1;
+		return {
+			clipName: sequence[lastIdx],
+			localTime: durations[lastIdx],
+			clipDuration: durations[lastIdx],
+			totalDuration,
+			sequence,
+			clipIndex: lastIdx,
+		};
+	}
+
+	resetPose(): void {
+		for (const rest of this.instance.restPoses) {
+			rest.node.position.copy(rest.position);
+			rest.node.quaternion.copy(rest.quaternion);
+			rest.node.scale.copy(rest.scale);
+		}
+	}
+
+	private buildMappingForPack(
+		sourcePack: LoadedSdpPack,
+		slot: Slot,
+		isMotionB: boolean,
+	): BoundBoneMapping[] {
+		const lookup = getPackLookup(sourcePack);
+		const mirror = slot.rig.mirror;
+		const overrides = slot.rig.overrides;
+		const mappings: BoundBoneMapping[] = [];
+
+		for (const targetPath of this.instance.bonePaths) {
+			const targetNode = this.instance.boneMap[targetPath];
+			if (!targetNode) continue;
+
+			const ov = overrides[targetPath];
+			if (ov?.muted) continue;
+
+			let sourceIdx: number | undefined;
+			if (isMotionB && ov?.source) {
+				sourceIdx = lookup.byExactPath.get(ov.source);
+				if (sourceIdx === undefined) {
+					const ovCanon = canonicalBoneKey(ov.source);
+					sourceIdx = lookup.byCanonical.get(ovCanon);
+				}
+			}
+
+			if (sourceIdx === undefined) {
+				const lookupPath = mirror
+					? (mirrorBonePath(targetPath, this.targetBoneSet) ?? targetPath)
+					: targetPath;
+
+				sourceIdx = lookup.byExactPath.get(lookupPath);
+				if (sourceIdx === undefined) {
+					const canon = canonicalBoneKey(lookupPath);
+					if (canon) {
+						sourceIdx = lookup.byCanonical.get(canon);
+					}
+				}
+			}
+
+			if (sourceIdx === undefined) continue;
+
+			const canonical = canonicalBoneKey(targetPath);
+			const isHips = isHipsBone(targetPath, this.hipsPath);
+			const allowCrossPos =
+				isHips ||
+				canonical === "bip001" ||
+				canonical === "bip001 footsteps";
+			const allowCrossScale = false;
+
+			mappings.push({
+				targetPath,
+				targetNode,
+				canonical,
+				isHips,
+				allowCrossPos,
+				allowCrossScale,
+				sourceIdx,
+			});
+		}
+
+		return mappings;
+	}
+
+	private getCachedMapping(
+		sourcePack: LoadedSdpPack,
+		slot: Slot,
+		isMotionB: boolean,
+	): BoundBoneMapping[] {
+		const key = `${sourcePack.variantId}|${slot.rig.mirror ? 1 : 0}|${buildOverridesSignature(slot)}`;
+		if (isMotionB) {
+			if (this.motionMappingKey !== key) {
+				this.motionMapping = this.buildMappingForPack(sourcePack, slot, true);
+				this.motionMappingKey = key;
+			}
+			return this.motionMapping;
+		}
+		if (this.actorMappingKey !== key) {
+			this.actorMapping = this.buildMappingForPack(sourcePack, slot, false);
+			this.actorMappingKey = key;
+		}
+		return this.actorMapping;
+	}
+
+	private applyChannelsFromClip(
+		clipMap: ClipChannelMap,
+		localTime: number,
+		mappings: BoundBoneMapping[],
+		slot: Slot,
+		regionFilter: "motionB" | "actorA",
+		isCrossRetarget: boolean,
+		hipsPosScale: number,
+	): void {
+		const { entry, data: F, byBoneIdx } = clipMap;
+		const maxFrame = Math.max(0, entry.frames - 1);
+		const f = Math.min(Math.max(0, localTime) * entry.fps, maxFrame);
+		const f0 = Math.floor(f);
+		const f1 = Math.min(f0 + 1, maxFrame);
+		const w = f - f0;
+		const mirror = slot.rig.mirror;
+		const regions = slot.rig.regions;
+
+		for (let i = 0; i < mappings.length; i++) {
+			const m = mappings[i];
+			const region = resolveMixerRegion(m.targetPath);
+			const chosenSource = regions[region] ?? "motionB";
+			if (chosenSource !== regionFilter) continue;
+
+			const ch = byBoneIdx.get(m.sourceIdx);
+			if (!ch) continue;
+
+			// Position (prop === 0): Unity LH -> Three.js RH (-x, +y, +z)
+			if (ch.pos && (!isCrossRetarget || m.allowCrossPos)) {
+				const [cst, off] = ch.pos;
+				let px: number;
+				let py: number;
+				let pz: number;
+				if (cst) {
+					px = -F[off];
+					py = F[off + 1];
+					pz = F[off + 2];
+				} else {
+					const a = off + f0 * 3;
+					const b = off + f1 * 3;
+					px = -(F[a] + (F[b] - F[a]) * w);
+					py = F[a + 1] + (F[b + 1] - F[a + 1]) * w;
+					pz = F[a + 2] + (F[b + 2] - F[a + 2]) * w;
+				}
+
+				if (mirror) {
+					px = -px;
+				}
+				if (isCrossRetarget && m.isHips && hipsPosScale !== 1) {
+					px *= hipsPosScale;
+					py *= hipsPosScale;
+					pz *= hipsPosScale;
+				}
+				m.targetNode.position.set(px, py, pz);
+			}
+
+			// Quaternion (prop === 1): Unity LH -> Three.js RH (+x, -y, -z, +w)
+			if (ch.quat) {
+				const [cst, off] = ch.quat;
+				if (cst) {
+					this.qTmp.set(F[off], -F[off + 1], -F[off + 2], F[off + 3]).normalize();
+				} else {
+					const a = off + f0 * 4;
+					const b = off + f1 * 4;
+					this.q0.set(F[a], -F[a + 1], -F[a + 2], F[a + 3]).normalize();
+					this.q1.set(F[b], -F[b + 1], -F[b + 2], F[b + 3]).normalize();
+					this.qTmp.copy(this.q0).slerp(this.q1, w);
+				}
+
+				if (mirror) {
+					// Reflect across sagittal YZ plane: (x, -y, -z, w)
+					this.qTmp.set(this.qTmp.x, -this.qTmp.y, -this.qTmp.z, this.qTmp.w);
+				}
+				m.targetNode.quaternion.copy(this.qTmp);
+			}
+
+			// Scale (prop === 2): (+x, +y, +z)
+			if (ch.scale && (!isCrossRetarget || m.allowCrossScale)) {
+				const [cst, off] = ch.scale;
+				if (cst) {
+					m.targetNode.scale.set(F[off], F[off + 1], F[off + 2]);
+				} else {
+					const a = off + f0 * 3;
+					const b = off + f1 * 3;
+					m.targetNode.scale.set(
+						F[a] + (F[b] - F[a]) * w,
+						F[a + 1] + (F[b + 1] - F[a + 1]) * w,
+						F[a + 2] + (F[b + 2] - F[a + 2]) * w,
+					);
+				}
+			}
+		}
+	}
+
+	private applyArmSpread(spreadDeg: number): void {
+		if (Math.abs(spreadDeg) < 0.01) return;
+		const angleRad = spreadDeg * DEG2RAD;
+
+		const spinePath =
+			this.targetCanonToPath.get("bip001 spine1") ??
+			this.targetCanonToPath.get("bip001 spine") ??
+			this.targetCanonToPath.get("bip001 pelvis");
+		const spineNode = spinePath ? this.instance.boneMap[spinePath] : this.instance.root;
+
+		this.instance.scene.updateWorldMatrix(true, true);
+		this.vSpine.setFromMatrixPosition(spineNode.matrixWorld);
+
+		// Character forward axis (+Z in parent/slot frame)
+		this.vForward.set(0, 0, 1);
+		if (this.instance.scene.parent) {
+			this.instance.scene.parent.getWorldQuaternion(this.qParentWorld);
+			this.vForward.applyQuaternion(this.qParentWorld).normalize();
+		}
+
+		const armPairs: [string, string][] = [
+			["bip001 l upperarm", "bip001 l forearm"],
+			["bip001 r upperarm", "bip001 r forearm"],
+		];
+
+		for (const [upperCanon, foreCanon] of armPairs) {
+			const upperPath = this.targetCanonToPath.get(upperCanon);
+			if (!upperPath) continue;
+			const upperNode = this.instance.boneMap[upperPath];
+			if (!upperNode || !upperNode.parent) continue;
+
+			const forePath = this.targetCanonToPath.get(foreCanon);
+			const foreNode = forePath ? this.instance.boneMap[forePath] : upperNode.children[0];
+
+			this.vShoulder.setFromMatrixPosition(upperNode.matrixWorld);
+			if (foreNode) {
+				this.vElbow.setFromMatrixPosition(foreNode.matrixWorld);
+			} else {
+				this.vElbow.copy(this.vShoulder).add(this.v0.set(0, -0.25, 0));
+			}
+
+			this.vRel.subVectors(this.vElbow, this.vShoulder);
+			if (this.vRel.lengthSq() < 1e-8) continue;
+
+			// Test +angle vs -angle around forward axis and choose the sign that moves
+			// the elbow farther horizontally from the spine midline (outward abduction)
+			this.qWorldDelta.setFromAxisAngle(this.vForward, angleRad);
+			this.vTestPos.copy(this.vRel).applyQuaternion(this.qWorldDelta).add(this.vShoulder);
+
+			this.qTmp.setFromAxisAngle(this.vForward, -angleRad);
+			this.vTestNeg.copy(this.vRel).applyQuaternion(this.qTmp).add(this.vShoulder);
+
+			const distPos =
+				Math.hypot(this.vTestPos.x - this.vSpine.x, this.vTestPos.z - this.vSpine.z) +
+				(this.vTestPos.y - this.vSpine.y) * 0.25;
+			const distNeg =
+				Math.hypot(this.vTestNeg.x - this.vSpine.x, this.vTestNeg.z - this.vSpine.z) +
+				(this.vTestNeg.y - this.vSpine.y) * 0.25;
+
+			const chosenWorldDelta = distPos >= distNeg ? this.qWorldDelta : this.qTmp;
+
+			upperNode.parent.getWorldQuaternion(this.qParentWorld);
+			this.qParentInv.copy(this.qParentWorld).invert();
+			// Convert world delta rotation into local parent space
+			this.qOffset
+				.copy(this.qParentInv)
+				.multiply(chosenWorldDelta)
+				.multiply(this.qParentWorld);
+			upperNode.quaternion.premultiply(this.qOffset).normalize();
+		}
+	}
+
+	private applyBoneOverrides(slot: Slot): void {
+		const overrides = slot.rig.overrides;
+		for (const path in overrides) {
+			const ov = overrides[path];
+			if (!ov) continue;
+			const node = this.instance.boneMap[path];
+			if (!node) continue;
+
+			if (ov.rotation) {
+				const [rx, ry, rz] = ov.rotation;
+				if (rx !== 0 || ry !== 0 || rz !== 0) {
+					this.eulerTmp.set(rx * DEG2RAD, ry * DEG2RAD, rz * DEG2RAD, "XYZ");
+					this.qOffset.setFromEuler(this.eulerTmp);
+					node.quaternion.multiply(this.qOffset).normalize();
+				}
+			}
+		}
+	}
+
+	applyVisibility(slot: Slot, activeClipName: string | null): void {
+		const clipHideSet = new Set<string>();
+		if (activeClipName && this.motionPack) {
+			const clipHide = this.motionPack.hdr.clips[activeClipName]?.hide;
+			if (clipHide) {
+				for (const role of clipHide) clipHideSet.add(role);
+			}
+			const hdrHide = this.motionPack.hdr.hide?.[activeClipName];
+			if (hdrHide) {
+				for (const role of hdrHide) clipHideSet.add(role);
+			}
+		}
+
+		for (const mesh of this.instance.allMeshes) {
+			if (mesh.userData?.isOutline || mesh.userData?.isWireframeOverlay) continue;
+			if (mesh.userData?.disabled || mesh.userData?.inactive) {
+				mesh.visible = false;
+				continue;
+			}
+
+			const role = String(mesh.userData?.role || mesh.name);
+			const isWeaponRole = role === "weapon_skin" || /weapon/i.test(role);
+			const isAccRole = role === "acc" || /^acc(?:_|\d|$)/i.test(role);
+
+			if (isWeaponRole && slot.weapon.source !== "actorA") {
+				mesh.visible = false;
+				continue;
+			}
+			if (isAccRole && slot.accessory.source !== "actorA") {
+				mesh.visible = false;
+				continue;
+			}
+
+			const embeddedOverride = slot.embedded[role];
+			if (embeddedOverride !== undefined) {
+				mesh.visible = embeddedOverride;
+			} else {
+				mesh.visible = !clipHideSet.has(role);
+			}
+		}
+	}
+
+	/**
+	 * Returns target bone paths that have an active non-constant rotation channel
+	 * in the current evaluated clip so SpringBoneSolver avoids fighting authored motion.
+	 */
+	getActivelyAnimatedBones(): ReadonlySet<string> {
+		return this.animatedBonesOut;
+	}
+
+	/**
+	 * Deterministically evaluates the full animation stack at `globalTime`:
+	 * 1. Rest pose reset
+	 * 2. Clip chain resolution + SDP1 (or local GLB) sampling with 7-region mixer
+	 * 3. Cross-character ground-scaled pelvis compensation & sagittal mirroring
+	 * 4. Facing alignment (+Z forward) & root offset
+	 * 5. Arm spread abduction & per-bone Euler overrides
+	 * 6. Per-clip & slot mesh visibility
+	 */
+	evaluate(
+		globalTime: number,
+		slot: Slot,
+		chainSequence: boolean,
+	): ActiveClipResolution | null {
+		this.resetPose();
+		this.animatedBonesOut.clear();
+
+		const resolved = this.resolveActiveClip(globalTime, slot, chainSequence);
+		let activeEntry: SdpClipEntry | null = null;
+
+		if (this.motionPack && resolved) {
+			const motionClipMap = getClipChannelMap(this.motionPack, resolved.clipName);
+			if (motionClipMap) {
+				activeEntry = motionClipMap.entry;
+				const isCross = this.motionPack.variantId !== this.instance.variantId;
+				let hipsScale = 1;
+				if (isCross && slot.rig.rootMode === "ground-scaled") {
+					const srcHips = getPackLookup(this.motionPack).estimatedHipsHeight;
+					if (srcHips > 0.05) {
+						hipsScale = Math.max(
+							0.65,
+							Math.min(1.45, this.actorEstimatedHipsHeight / srcHips),
+						);
+					}
+				}
+
+				const motionMappings = this.getCachedMapping(this.motionPack, slot, true);
+				for (let i = 0; i < motionMappings.length; i++) {
+					const m = motionMappings[i];
+					const ch = motionClipMap.byBoneIdx.get(m.sourceIdx);
+					if (ch?.quat && !ch.quat[0]) {
+						const region = resolveMixerRegion(m.targetPath);
+						if ((slot.rig.regions[region] ?? "motionB") === "motionB") {
+							this.animatedBonesOut.add(m.targetPath);
+						}
+					}
+				}
+				this.applyChannelsFromClip(
+					motionClipMap,
+					resolved.localTime,
+					motionMappings,
+					slot,
+					"motionB",
+					isCross,
+					hipsScale,
+				);
+			}
+		} else if (this.glbMixer && resolved) {
+			const clip = this.instance.glbAnimations.find((c) => c.name === resolved.clipName);
+			if (clip) {
+				if (this.glbActiveClipName !== clip.name) {
+					this.glbMixer.stopAllAction();
+					this.glbActiveAction = this.glbMixer.clipAction(clip);
+					this.glbActiveAction.play();
+					this.glbActiveClipName = clip.name;
+				}
+				this.glbMixer.setTime(resolved.localTime);
+			}
+		}
+
+		// Secondary Actor A regions (7-region body mixer)
+		if (this.instance.pack) {
+			let needsActorA = false;
+			const regs = slot.rig.regions;
+			for (const k in regs) {
+				if (regs[k as keyof typeof regs] === "actorA") {
+					needsActorA = true;
+					break;
+				}
+			}
+
+			if (needsActorA) {
+				const actorClips = Object.keys(this.instance.pack.hdr.clips);
+				const secName = actorClips.includes(slot.rig.secondaryClip)
+					? slot.rig.secondaryClip
+					: pickDefaultIdleClip(this.instance.variantId, actorClips);
+				if (secName) {
+					const secClipMap = getClipChannelMap(this.instance.pack, secName);
+					if (secClipMap) {
+						const secDur = Math.max(secClipMap.entry.duration, 1 / 30);
+						const secLocalTime = globalTime % secDur;
+						const actorMappings = this.getCachedMapping(this.instance.pack, slot, false);
+						this.applyChannelsFromClip(
+							secClipMap,
+							secLocalTime,
+							actorMappings,
+							slot,
+							"actorA",
+							false,
+							1,
+						);
+					}
+				}
+			}
+		}
+
+		// Facing alignment (+Math.PI so chibis face standard Three.js +Z forward)
+		const baseYawDeg =
+			slot.rig.alignFront === "clip" && activeEntry?.frontYaw != null
+				? activeEntry.frontYaw
+				: (this.motionPack?.hdr.frontYaw ?? this.instance.frontYaw ?? 0);
+		const effectiveYawDeg = slot.rig.mirror ? -baseYawDeg : baseYawDeg;
+		this.instance.scene.rotation.set(0, effectiveYawDeg * DEG2RAD + Math.PI, 0);
+
+		// Root offset inside the slot container
+		this.instance.scene.position.set(
+			slot.rig.offset[0],
+			slot.rig.offset[1],
+			slot.rig.offset[2],
+		);
+
+		// Symmetrical arm spread abduction
+		if (Math.abs(slot.rig.armSpread) > 0.01) {
+			this.applyArmSpread(slot.rig.armSpread);
+		}
+
+		// Per-bone Euler rotation overrides
+		this.applyBoneOverrides(slot);
+
+		// Per-clip & slot mesh visibility
+		this.applyVisibility(slot, resolved?.clipName ?? null);
+
+		this.instance.scene.updateWorldMatrix(true, true);
+		return resolved;
+	}
+
+	dispose(): void {
+		if (this.glbMixer) {
+			this.glbMixer.stopAllAction();
+			this.glbMixer.uncacheRoot(this.instance.scene);
+			this.glbMixer = null;
+		}
+		this.glbActiveAction = null;
+		this.glbActiveClipName = null;
+		this.motionMapping.length = 0;
+		this.actorMapping.length = 0;
+	}
+}

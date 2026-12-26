@@ -1,0 +1,826 @@
+@font-face {
+	font-family: "Industry Book";
+	src: url("../assets/industry-book.woff2") format("woff2");
+	font-weight: 400;
+	font-display: swap;
+}
+@font-face {
+	font-family: "DIN Next LT Pro";
+	src: url("../assets/dinnextltpro-regular.woff2") format("woff2");
+	font-weight: 400;
+	font-display: swap;
+}
+@font-face {
+	font-family: "DIN Next LT Pro";
+	src: url("../assets/dinnextltpro-bold.woff2") format("woff2");
+	font-weight: 700;
+	font-display: swap;
+}
+@font-face {
+	font-family: "NIKKE Inter";
+	src: url("../assets/inter-title-bold.woff2") format("woff2");
+	font-weight: 700;
+	font-display: swap;
+}
+
+@keyframes notice-arrive {
+	from {
+		opacity: 0;
+		transform: translateY(10px);
+	}
+}
+
+.redesign {
+	--ink: #f3f5f7;
+	--surface: #ffffff;
+	--panel: #ffffff;
+	--panel-subtle: #eaedf0;
+	--panel-glass: rgb(255 255 255 / 92%);
+	--line: #d6dce1;
+	--card-border: #cfd5dc;
+	--text: #1f2327;
+	--muted: #565e66;
+	--accent: #eb8512;
+	--accent-hover: #d77508;
+	--accent-ink: #ffffff;
+	--cyan: #109ee8;
+	--cyan-soft: #e6f5fe;
+	--rail-bg: #26292d;
+	--rail-text: #c1c8cf;
+	--masthead-bg: #1d78d6;
+	--danger: #e11d48;
+	--danger-soft: rgb(225 29 72 / 10%);
+	--ok: #15803d;
+	--ok-soft: #dcfce7;
+	--stage-grad-top: #e8eef5;
+	--stage-grad-bot: #d4dde8;
+	--shadow-panel: 0 14px 36px rgb(15 23 32 / 12%);
+	color-scheme: light;
+	color: var(--text);
+	background: var(--ink);
+	font: 400 14px / 1.45 "DIN Next LT Pro", "Industry Book", sans-serif;
+	height: 100%;
+}
+
+.redesign[data-theme="black"] {
+	--ink: #000000;
+	--surface: #000000;
+	--panel: #101112;
+	--panel-subtle: #16181a;
+	--panel-glass: rgb(16 17 18 / 92%);
+	--line: #272b2c;
+	--card-border: #34393b;
+	--text: #f3f4f2;
+	--muted: #a6aeab;
+	--accent: #efcf62;
+	--accent-hover: #f6dd7e;
+	--accent-ink: #050505;
+	--cyan: #22b3fa;
+	--cyan-soft: #112432;
+	--rail-bg: #181a1d;
+	--rail-text: #b4bcc4;
+	--masthead-bg: #1d78d6;
+	--danger: #fb7185;
+	--danger-soft: rgb(225 29 72 / 15%);
+	--ok: #6ee7b7;
+	--ok-soft: #102a1e;
+	--stage-grad-top: #13161b;
+	--stage-grad-bot: #07080a;
+	--shadow-panel: 0 20px 52px rgb(0 0 0 / 72%);
+	color-scheme: dark;
+}
+
+.redesign * {
+	box-sizing: border-box;
+}
+
+.redesign button,
+.redesign input,
+.redesign select,
+.redesign textarea {
+	font: inherit;
+}
+
+.redesign button {
+	cursor: pointer;
+}
+
+.redesign :focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+
+/* ─── Base Enikk Shell ─── */
+.studio-shell {
+	display: flex;
+	flex-direction: column;
+	height: 100dvh;
+	width: 100%;
+	overflow: hidden;
+	background: var(--ink);
+}
+
+.site-header {
+	flex: none;
+	height: 60px;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 0 14px;
+	background: var(--surface);
+	border-bottom: 1px solid var(--line);
+	z-index: 30;
+}
+
+.brand {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	font: 700 20px / 1 "NIKKE Inter", sans-serif;
+	letter-spacing: 0.05em;
+	color: var(--text);
+	white-space: nowrap;
+}
+
+.brand::before {
+	content: "";
+	display: inline-block;
+	width: 8px;
+	height: 14px;
+	background: var(--accent);
+	transform: skew(-16deg);
+	flex: none;
+}
+
+.brand-sub {
+	font: 400 10.5px / 1 "Industry Book", sans-serif;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+	color: var(--muted);
+	padding: 3px 6px;
+	border: 1px solid var(--line);
+	border-radius: 3px;
+	background: var(--panel-subtle);
+}
+
+.home-eyebrow {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	margin: 0;
+	font: 400 11px / 1 "Industry Book", sans-serif;
+	letter-spacing: 0.15em;
+	text-transform: uppercase;
+	color: var(--accent);
+}
+
+.home-eyebrow::before {
+	content: "";
+	width: 16px;
+	height: 2px;
+	background: var(--accent);
+	flex: none;
+}
+
+.diamond-heading {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	font: 700 11.5px / 1.2 "DIN Next LT Pro", sans-serif;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--muted);
+}
+
+.diamond-heading::before {
+	content: "";
+	width: 6px;
+	height: 6px;
+	background: var(--accent);
+	transform: rotate(45deg);
+	flex: none;
+}
+
+/* Header Controls with 1px hairlines */
+.home-controls {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.home-controls > .hc-sep {
+	width: 1px;
+	height: 22px;
+	background: var(--line);
+	margin: 0 2px;
+	flex: none;
+}
+
+.header-icon-btn {
+	display: inline-grid;
+	place-items: center;
+	width: 36px;
+	height: 36px;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: 5px;
+	background: transparent;
+	color: var(--text);
+	transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.header-icon-btn:hover {
+	background: var(--panel-subtle);
+	border-color: var(--line);
+}
+
+.header-icon-btn[aria-pressed="true"],
+.header-icon-btn.is-active {
+	background: var(--cyan-soft);
+	border-color: var(--cyan);
+	color: var(--cyan);
+}
+
+/* ─── Enikk Buttons & Inputs ─── */
+.enikk-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	min-height: 34px;
+	padding: 0 12px;
+	border: 1px solid var(--card-border);
+	border-radius: 5px;
+	background: var(--panel-subtle);
+	color: var(--text);
+	font: 700 12.5px / 1 "DIN Next LT Pro", sans-serif;
+	letter-spacing: 0.03em;
+	white-space: nowrap;
+	transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
+}
+
+.enikk-btn:hover:not(:disabled) {
+	border-color: var(--accent);
+}
+
+.enikk-btn:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+
+.enikk-btn-sm {
+	min-height: 28px;
+	padding: 0 9px;
+	font-size: 11.5px;
+}
+
+.enikk-btn-accent {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: var(--accent-ink);
+}
+
+.enikk-btn-accent:hover:not(:disabled) {
+	background: var(--accent-hover);
+	border-color: var(--accent-hover);
+}
+
+.enikk-btn-cyan {
+	background: var(--cyan-soft);
+	border-color: var(--cyan);
+	color: var(--cyan);
+}
+
+.enikk-btn-danger {
+	background: var(--danger-soft);
+	border-color: var(--danger);
+	color: var(--danger);
+}
+
+.enikk-input,
+.enikk-select {
+	width: 100%;
+	min-height: 34px;
+	padding: 6px 10px;
+	border: 1px solid var(--card-border);
+	border-radius: 5px;
+	background: var(--panel-subtle);
+	color: var(--text);
+	font: 400 13px / 1.3 "DIN Next LT Pro", sans-serif;
+}
+
+.enikk-input:focus,
+.enikk-select:focus {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+
+.enikk-range {
+	width: 100%;
+	accent-color: var(--accent);
+	cursor: pointer;
+}
+
+.enikk-card {
+	border: 1px solid var(--card-border);
+	border-radius: 6px;
+	background: var(--panel);
+	color: var(--text);
+}
+
+.enikk-subcard {
+	border: 1px solid var(--line);
+	border-radius: 5px;
+	background: var(--panel-subtle);
+}
+
+.enikk-mono {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-variant-numeric: tabular-nums;
+}
+
+/* ─── Enikk Vertical NIKKE Tool Rail (.cmd-rail) ─── */
+.cmd-rail {
+	width: 60px;
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	background: var(--rail-bg);
+	color: var(--rail-text);
+	border-right: 1px solid var(--line);
+	z-index: 4;
+}
+
+.cmd-rail-btn {
+	position: relative;
+	display: grid;
+	place-content: center;
+	justify-items: center;
+	gap: 4px;
+	min-height: 58px;
+	padding: 6px 2px;
+	border: 0;
+	border-bottom: 1px solid rgb(255 255 255 / 8%);
+	background: transparent;
+	color: var(--rail-text);
+	font: 700 9.5px / 1 "DIN Next LT Pro", sans-serif;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	transition: background-color 140ms ease, color 140ms ease;
+}
+
+.cmd-rail-btn:hover {
+	background: rgb(255 255 255 / 8%);
+	color: #ffffff;
+}
+
+.cmd-rail-btn[aria-pressed="true"] {
+	background: var(--accent);
+	color: var(--accent-ink);
+}
+
+.cmd-rail-btn::before {
+	content: "";
+	position: absolute;
+	opacity: 0;
+	pointer-events: none;
+	top: calc(50% - 12px);
+	left: 0;
+	width: 5px;
+	height: 24px;
+	background: rgb(255 255 255 / 45%);
+	clip-path: polygon(
+		0 0,
+		100% 11%,
+		0 22%,
+		0 39%,
+		100% 50%,
+		0 61%,
+		0 78%,
+		100% 89%,
+		0 100%
+	);
+}
+
+.cmd-rail-btn::after {
+	content: "";
+	position: absolute;
+	opacity: 0;
+	pointer-events: none;
+	top: calc(50% - 6px);
+	left: 100%;
+	width: 6px;
+	height: 12px;
+	background: var(--accent);
+	clip-path: polygon(0 0, 100% 30%, 100% 70%, 0 100%);
+}
+
+.cmd-rail-btn[aria-pressed="true"]::before,
+.cmd-rail-btn[aria-pressed="true"]::after {
+	opacity: 1;
+}
+
+/* ─── Main Studio Workspace ─── */
+.studio-workspace {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	display: flex;
+	overflow: hidden;
+}
+
+.studio-left-drawer {
+	position: relative;
+	width: 382px;
+	max-width: 92vw;
+	flex: none;
+	display: flex;
+	background: var(--panel);
+	border-right: 1px solid var(--card-border);
+	z-index: 15;
+	overflow: hidden;
+}
+
+.studio-left-drawer.is-collapsed {
+	width: 60px;
+}
+
+.studio-left-pane {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+}
+
+.studio-stage-col {
+	position: relative;
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	background: radial-gradient(
+		circle at 50% 42%,
+		var(--stage-grad-top) 0%,
+		var(--stage-grad-bot) 100%
+	);
+}
+
+.studio-stage-col.is-transparent-bg {
+	background-color: #20242a;
+	background-image:
+		linear-gradient(45deg, #2d323a 25%, transparent 25%),
+		linear-gradient(-45deg, #2d323a 25%, transparent 25%),
+		linear-gradient(45deg, transparent 75%, #2d323a 75%),
+		linear-gradient(-45deg, transparent 75%, #2d323a 75%);
+	background-size: 20px 20px;
+	background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+
+.studio-right-inspector {
+	position: relative;
+	width: 344px;
+	max-width: 92vw;
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	background: var(--panel);
+	border-left: 1px solid var(--card-border);
+	z-index: 15;
+	overflow: hidden;
+}
+
+/* Right Inspector Tabs (NIKKE cyan folder style) */
+.inspector-tabs {
+	display: grid;
+	grid-template-columns: repeat(3, 1fr);
+	background: var(--surface);
+	border-bottom: 1px solid var(--line);
+	flex: none;
+}
+
+.inspector-tab {
+	position: relative;
+	height: 40px;
+	border: 0;
+	border-bottom: 2px solid transparent;
+	background: transparent;
+	color: var(--muted);
+	font: 700 12px / 1 "DIN Next LT Pro", sans-serif;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	transition: color 130ms ease, background-color 130ms ease;
+}
+
+.inspector-tab:hover {
+	color: var(--text);
+	background: var(--panel-subtle);
+}
+
+.inspector-tab[aria-selected="true"] {
+	color: var(--cyan);
+	background: var(--cyan-soft);
+	border-bottom-color: var(--cyan);
+}
+
+/* ─── Diagonal Hatched Tactical HUD Box ─── */
+.nikke-info-box {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	padding: 10px 13px;
+	border: 1px solid rgb(255 255 255 / 20%);
+	border-radius: 4px;
+	color: #f4f6f8;
+	background:
+		repeating-linear-gradient(
+			-45deg,
+			rgb(255 255 255 / 4%) 0 4px,
+			transparent 4px 10px
+		),
+		rgb(16 18 22 / 88%);
+	box-shadow: 0 12px 28px rgb(0 0 0 / 36%);
+	backdrop-filter: blur(8px);
+}
+
+.nikke-info-title {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	font: 700 13px / 1.1 "NIKKE Inter", sans-serif;
+	letter-spacing: 0.03em;
+}
+
+.nikke-info-title::before {
+	content: "";
+	display: inline-block;
+	width: 4px;
+	height: 15px;
+	background: var(--info-accent, var(--accent));
+	flex: none;
+}
+
+/* ─── NIKKE Blue Masthead (Dialogs) ─── */
+.enikk-masthead {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 12px 16px;
+	background-color: var(--masthead-bg);
+	background-image: url("../assets/notice-header.png");
+	background-size: cover;
+	background-blend-mode: multiply;
+	color: #ffffff;
+	border-bottom: 1px solid #4275a0;
+}
+
+.enikk-masthead h2 {
+	margin: 0;
+	font: 700 16px / 1.1 "NIKKE Inter", sans-serif;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+}
+
+/* ─── Selectable List Item with Left Inset Bar ─── */
+.cmd-item {
+	border: 1px solid var(--line);
+	border-radius: 5px;
+	background: var(--panel-subtle);
+	color: var(--text);
+	transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.cmd-item:hover {
+	border-color: var(--accent);
+}
+
+.cmd-item.is-selected {
+	border-color: var(--accent);
+	background: var(--panel);
+	box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* ─── Collapsible Disclosures (<details>) ─── */
+.enikk-details {
+	border: 1px solid var(--line);
+	border-radius: 5px;
+	background: var(--panel-subtle);
+	overflow: hidden;
+}
+
+.enikk-details > summary {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: 9px 11px;
+	cursor: pointer;
+	list-style: none;
+	user-select: none;
+	font: 700 12px / 1.1 "DIN Next LT Pro", sans-serif;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--text);
+}
+
+.enikk-details > summary::-webkit-details-marker {
+	display: none;
+}
+
+.enikk-details[open] > summary {
+	border-bottom: 1px solid var(--line);
+	background: var(--panel);
+}
+
+.enikk-details-body {
+	padding: 10px 11px;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+}
+
+/* ─── Timeline Dock ─── */
+.timeline-dock {
+	flex: none;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 8px 12px 9px;
+	background: var(--panel);
+	border-top: 1px solid var(--card-border);
+	z-index: 12;
+}
+
+.timeline-rail {
+	position: relative;
+	height: 24px;
+	display: flex;
+	align-items: center;
+	user-select: none;
+	touch-action: none;
+	cursor: pointer;
+}
+
+.timeline-track {
+	position: relative;
+	width: 100%;
+	height: 6px;
+	border-radius: 3px;
+	background: var(--panel-subtle);
+	border: 1px solid var(--line);
+}
+
+.timeline-range-fill {
+	position: absolute;
+	top: -1px;
+	bottom: -1px;
+	background: color-mix(in srgb, var(--cyan) 32%, transparent);
+	border-top: 1px solid var(--cyan);
+	border-bottom: 1px solid var(--cyan);
+}
+
+.timeline-play-fill {
+	position: absolute;
+	top: -1px;
+	bottom: -1px;
+	background: var(--accent);
+	border-radius: 2px;
+}
+
+.timeline-thumb {
+	position: absolute;
+	top: 50%;
+	transform: translate(-50%, -50%);
+	border: 0;
+	padding: 0;
+	touch-action: none;
+}
+
+.timeline-thumb-trim {
+	width: 10px;
+	height: 18px;
+	border-radius: 2px;
+	background: var(--cyan);
+	border: 1.5px solid var(--surface);
+	z-index: 2;
+}
+
+.timeline-thumb-head {
+	width: 14px;
+	height: 14px;
+	border-radius: 3px;
+	transform: translate(-50%, -50%) rotate(45deg);
+	background: var(--accent);
+	border: 2px solid var(--surface);
+	z-index: 3;
+	box-shadow: 0 2px 6px rgb(0 0 0 / 45%);
+}
+
+/* ─── Footer Bar (Enikk Signature) ─── */
+.site-footer {
+	flex: none;
+	height: 30px;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 0 14px;
+	background: var(--surface);
+	border-top: 1px solid var(--line);
+	color: var(--muted);
+	font-size: 11px;
+	z-index: 25;
+}
+
+.theme-secret-toggle {
+	display: inline-grid;
+	place-items: center;
+	width: 20px;
+	height: 20px;
+	padding: 0;
+	border: 0;
+	border-radius: 4px;
+	background: transparent;
+	opacity: 0.45;
+	transition: opacity 150ms ease;
+}
+
+.theme-secret-toggle:hover,
+.theme-secret-toggle:focus-visible {
+	opacity: 1;
+}
+
+.theme-secret-mark {
+	display: block;
+	width: 11px;
+	height: 11px;
+	border: 1.5px solid var(--text);
+	border-radius: 2px;
+	background: linear-gradient(90deg, var(--text) 50%, transparent 50%);
+}
+
+/* ─── Native Dialogs ─── */
+.redesign dialog {
+	position: fixed;
+	inset: 0;
+	margin: auto;
+	width: min(680px, calc(100% - 28px));
+	max-height: calc(100% - 32px);
+	padding: 0;
+	color: var(--text);
+	background: var(--panel);
+	border: 1px solid var(--card-border);
+	border-radius: 6px;
+	box-shadow: 0 28px 72px rgb(0 0 0 / 82%);
+	overflow: hidden;
+	overscroll-behavior: contain;
+	animation: notice-arrive 190ms ease-out;
+}
+
+.redesign dialog::backdrop {
+	background: rgb(9 10 10 / 78%);
+}
+
+/* Element Colors */
+.el-fire { color: #ef4444; }
+.el-water { color: #38bdf8; }
+.el-wind { color: #22c55e; }
+.el-electric { color: #a855f7; }
+.el-iron { color: #f59e0b; }
+
+.el-dot {
+	display: inline-block;
+	width: 7px;
+	height: 7px;
+	border-radius: 50%;
+	flex: none;
+}
+
+/* ─── Responsive Mobile Drawers ─── */
+@media (max-width: 900px) {
+	.studio-left-drawer,
+	.studio-right-inspector {
+		position: absolute;
+		top: 0;
+		bottom: 0;
+		box-shadow: var(--shadow-panel);
+	}
+	.studio-left-drawer {
+		left: 0;
+		width: min(360px, 92vw);
+	}
+	.studio-left-drawer.is-collapsed {
+		width: 0;
+		border-right: 0;
+	}
+	.studio-right-inspector {
+		right: 0;
+		width: min(340px, 92vw);
+	}
+	.brand-sub {
+		display: none;
+	}
+}

@@ -1,0 +1,48 @@
+@import "tailwindcss";
+@import "./styles/enikk-studio.css";
+
+html {
+	scroll-behavior: smooth;
+}
+
+html,
+body,
+#root {
+	height: 100%;
+	margin: 0;
+	padding: 0;
+}
+
+body {
+	background-color: #000000;
+	color: #f3f4f2;
+	font-family:
+		"DIN Next LT Pro", "Industry Book", ui-sans-serif, system-ui, sans-serif;
+	overflow: hidden;
+}
+
+html[data-theme="light"] body {
+	background-color: #f3f5f7;
+	color: #1f2327;
+}
+
+html:has(dialog:modal),
+body:has(dialog:modal) {
+	overflow: hidden;
+}
+
+/* Subtle Enikk tactical scrollbars */
+::-webkit-scrollbar {
+	width: 6px;
+	height: 6px;
+}
+::-webkit-scrollbar-track {
+	background: transparent;
+}
+::-webkit-scrollbar-thumb {
+	background: rgb(148 163 184 / 32%);
+	border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+	background: rgb(148 163 184 / 52%);
+}

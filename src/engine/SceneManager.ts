@@ -1,0 +1,1346 @@
+import * as THREE from "three";
+import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
+import { pickDefaultIdleClip } from "../services/nkasCatalog";
+import {
+	fetchSdpPack,
+	instantiateSdpPack,
+	loadLocalGlbInstance,
+} from "../services/sdpLoader";
+import { useStudioStore } from "../store/useStudioStore";
+import type { LoadedSdpPack, ParsedChibiInstance } from "../types/sdp";
+import type {
+	CameraPreset,
+	CaptureFrameCallbacks,
+	ClipSummary,
+	ShadingMode,
+	SiteTheme,
+	StageSettings,
+	Vec3,
+} from "../types/studio";
+import { computeCropRect } from "../export/exportSpec";
+import { canonicalBoneKey, isWeaponBone } from "./canonicalBones";
+import { FloorGrid } from "./FloorGrid";
+import { ModelOrbitControls } from "./ModelOrbitControls";
+import { attachOutlines, detachOutlines, updateOutlines } from "./OutlineEffect";
+import { PickupDragController } from "./PickupDrag";
+import { PropManager, type SlotMountHost } from "./PropManager";
+import { SdpAnimator } from "./SdpAnimator";
+import {
+	applyShading,
+	computeAnimeLightDirection,
+	disposeShading,
+	updateShadingUniforms,
+} from "./ShadingPipeline";
+import { SkeletonOverlay } from "./SkeletonOverlay";
+import { SpringBoneSolver } from "./SpringBoneSolver";
+
+const DEG2RAD = Math.PI / 180;
+const RAD2DEG = 180 / Math.PI;
+
+interface ManagedSlot extends SlotMountHost {
+	id: number;
+	slotGroup: THREE.Group;
+	instance: ParsedChibiInstance | null;
+	animator: SdpAnimator | null;
+	spring: SpringBoneSolver | null;
+	actorKey: string;
+	motionKey: string;
+	motionPack: LoadedSdpPack | null;
+	actorAbort: AbortController | null;
+	motionAbort: AbortController | null;
+	lastShadingKey: string;
+	lastClipKey: string;
+}
+
+interface SavedCaptureState {
+	width: number;
+	height: number;
+	dpr: number;
+	aspect: number;
+	background: THREE.Color | THREE.Texture | null;
+	clearAlpha: number;
+	skeletonVisible: boolean;
+	gizmoVisible: boolean;
+	gridVisible: boolean;
+	shadowVisible: boolean;
+	wasPlaying: boolean;
+}
+
+declare global {
+	interface Window {
+		enikkStudio?: SceneManager;
+	}
+}
+
+function round3(n: number): number {
+	return Math.round(n * 1000) / 1000;
+}
+
+function round1(n: number): number {
+	return Math.round(n * 10) / 10;
+}
+
+/**
+ * Decoupled Three.js 0.185 WebGL2 scene orchestrator for Enikk Chibi Rig Studio.
+ * Subscribes to Zustand state snapshots, streams NKAS `SDP1` packs directly in
+ * the browser, manages up to 5 simultaneous squad slots, retargeting, physics,
+ * shading/outlines, props, gizmos, camera framing, and deterministic capture.
+ */
+export class SceneManager {
+	private readonly container: HTMLElement;
+	private readonly renderer: THREE.WebGLRenderer;
+	private readonly scene: THREE.Scene;
+	private readonly camera: THREE.PerspectiveCamera;
+	private readonly controls: ModelOrbitControls;
+	private readonly transformControls: TransformControls;
+	private readonly transformHelper: THREE.Object3D;
+	private readonly floorGrid: FloorGrid;
+	private readonly skeletonOverlay: SkeletonOverlay;
+	private readonly pickupDrag: PickupDragController;
+	private readonly propManager: PropManager;
+
+	private readonly keyLight: THREE.DirectionalLight;
+	private readonly hemiLight: THREE.HemisphereLight;
+	private readonly rimLight: THREE.DirectionalLight;
+	private readonly ambientLight: THREE.AmbientLight;
+
+	private readonly managedSlots = new Map<number, ManagedSlot>();
+	private readonly resizeObserver: ResizeObserver;
+	private readonly eventAbort = new AbortController();
+
+	private rafId: number | null = null;
+	private lastFrameMs = 0;
+	private disposed = false;
+
+	// Reactive change-detection caches
+	private lastTheme: SiteTheme | null = null;
+	private lastCameraRevision = -1;
+	private lastSeekRevision = -1;
+	private lastDurationKey = "";
+	private lastStageShading: ShadingMode | null = null;
+	private lastStageSig = "";
+	private lastBgSig = "";
+	private galleryTexUrl: string | null = null;
+	private galleryTexture: THREE.Texture | null = null;
+
+	private gizmoDragging = false;
+	private gizmoTargetKind: "slot" | "prop" | null = null;
+	private gizmoTargetId: number | string | null = null;
+	private pointerDownPos: { x: number; y: number } | null = null;
+
+	// Capture state
+	private capturing = false;
+	private savedCapture: SavedCaptureState | null = null;
+	private readonly tmpVec = new THREE.Vector3();
+	private readonly tmpBox = new THREE.Box3();
+	private readonly tmpSize = new THREE.Vector3();
+	private readonly tmpCenter = new THREE.Vector3();
+	private readonly tmpLightDir = new THREE.Vector3();
+	private readonly tmpMutedSet = new Set<string>();
+
+	constructor(container: HTMLElement) {
+		this.container = container;
+
+		// 1. WebGL2 Renderer
+		this.renderer = new THREE.WebGLRenderer({
+			antialias: true,
+			alpha: true,
+			preserveDrawingBuffer: true,
+			powerPreference: "high-performance",
+		});
+		this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+		this.renderer.toneMapping = THREE.NoToneMapping;
+		this.renderer.shadowMap.enabled = true;
+		this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+		this.renderer.setClearColor(0x000000, 0);
+
+		const canvas = this.renderer.domElement;
+		canvas.style.display = "block";
+		canvas.style.width = "100%";
+		canvas.style.height = "100%";
+		canvas.style.touchAction = "none";
+		this.container.appendChild(canvas);
+
+		// 2. Scene & Camera (+Z front looking at chibi origin)
+		this.scene = new THREE.Scene();
+		const initW = Math.max(1, container.clientWidth);
+		const initH = Math.max(1, container.clientHeight);
+		this.camera = new THREE.PerspectiveCamera(38, initW / initH, 0.05, 120);
+		this.camera.position.set(1.55, 1.38, 4.15);
+
+		// 3. 3-Point NIKKE Studio Lighting
+		this.hemiLight = new THREE.HemisphereLight(0xf6f9ff, 0x2a2f3b, 0.85);
+		this.ambientLight = new THREE.AmbientLight(0xffffff, 0.35);
+
+		this.keyLight = new THREE.DirectionalLight(0xfff9f0, 1.55);
+		this.keyLight.position.set(3.2, 5.4, 3.6);
+		this.keyLight.castShadow = true;
+		this.keyLight.shadow.mapSize.set(2048, 2048);
+		this.keyLight.shadow.camera.near = 0.5;
+		this.keyLight.shadow.camera.far = 22;
+		this.keyLight.shadow.camera.left = -4.5;
+		this.keyLight.shadow.camera.right = 4.5;
+		this.keyLight.shadow.camera.top = 4.5;
+		this.keyLight.shadow.camera.bottom = -4.5;
+		this.keyLight.shadow.bias = -0.0004;
+		this.keyLight.shadow.normalBias = 0.015;
+
+		this.rimLight = new THREE.DirectionalLight(0x88d4ff, 0.65);
+		this.rimLight.position.set(-2.6, 2.8, -3.4);
+
+		this.scene.add(this.hemiLight, this.ambientLight, this.keyLight, this.rimLight);
+
+		// 4. Floor Grid & Shadow Catcher
+		this.floorGrid = new FloorGrid(12);
+		this.scene.add(this.floorGrid.group);
+
+		// 5. Orbit Controls
+		this.controls = new ModelOrbitControls(this.camera, canvas);
+		this.controls.target.set(0, 0.96, 0);
+		this.controls.update();
+
+		// 6. TransformControls Gizmo
+		this.transformControls = new TransformControls(this.camera, canvas);
+		this.transformControls.setSize(0.75);
+		this.transformHelper = this.transformControls.getHelper();
+		this.transformHelper.visible = false;
+		this.scene.add(this.transformHelper);
+
+		this.transformControls.addEventListener("dragging-changed", (event) => {
+			const dragging = Boolean((event as { value?: unknown }).value);
+			this.gizmoDragging = dragging;
+			this.controls.enabled = !dragging && !this.pickupDrag.isDragging;
+		});
+
+		this.transformControls.addEventListener("objectChange", () => {
+			this.commitGizmoToStore();
+		});
+
+		// 7. Skeleton Overlay, Pickup Drag, PropManager
+		this.skeletonOverlay = new SkeletonOverlay();
+		this.scene.add(this.skeletonOverlay.group);
+
+		this.pickupDrag = new PickupDragController({
+			canvas,
+			camera: this.camera,
+			getActiveSlotObject: (slotId) => this.managedSlots.get(slotId)?.slotGroup,
+			setOrbitEnabled: (enabled) => {
+				this.controls.enabled = enabled && !this.gizmoDragging;
+			},
+		});
+
+		this.propManager = new PropManager(this.scene);
+
+		// 8. Canvas click -> Bone picking when Skeleton Overlay is visible
+		this.bindCanvasPicking(canvas);
+
+		// 9. Resize Observer
+		this.resize();
+		this.resizeObserver = new ResizeObserver(() => {
+			if (!this.capturing) this.resize();
+		});
+		this.resizeObserver.observe(this.container);
+
+		// 10. Register Capture & Camera Bridge on Zustand Store
+		const bridge: CaptureFrameCallbacks = {
+			beginCapture: (w, h, transparent, solidColor) =>
+				this.beginCapture(w, h, transparent, solidColor),
+			sampleAndRender: (timeSec, dtSec) => this.sampleAndRender(timeSec, dtSec),
+			endCapture: () => this.endCapture(),
+			getViewportCanvas: () => this.renderer.domElement,
+			fitCrop: () => this.applyCameraPreset("fitCrop"),
+			applyCameraPreset: (preset) => this.applyCameraPreset(preset),
+		};
+		useStudioStore.getState().setSceneBridge(bridge);
+
+		window.enikkStudio = this;
+
+		// 11. Kick off animation loop
+		this.lastFrameMs = performance.now();
+		this.loop(this.lastFrameMs);
+	}
+
+	private bindCanvasPicking(canvas: HTMLCanvasElement): void {
+		const opts: AddEventListenerOptions = { signal: this.eventAbort.signal };
+		canvas.addEventListener(
+			"pointerdown",
+			(e: PointerEvent) => {
+				if (e.button === 0) {
+					this.pointerDownPos = { x: e.clientX, y: e.clientY };
+				}
+			},
+			opts,
+		);
+		canvas.addEventListener(
+			"pointerup",
+			(e: PointerEvent) => {
+				if (!this.pointerDownPos || e.button !== 0) return;
+				const dist = Math.hypot(
+					e.clientX - this.pointerDownPos.x,
+					e.clientY - this.pointerDownPos.y,
+				);
+				this.pointerDownPos = null;
+				if (dist > 6 || this.gizmoDragging || this.pickupDrag.isDragging) return;
+
+				const state = useStudioStore.getState();
+				if (!state.ui.skeleton) return;
+				const managed = this.managedSlots.get(state.activeId);
+				if (!managed?.instance) return;
+
+				const rect = canvas.getBoundingClientRect();
+				if (rect.width <= 0 || rect.height <= 0) return;
+				const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+				const ndcY = 1 - ((e.clientY - rect.top) / rect.height) * 2;
+				const picked = this.skeletonOverlay.pickBone(
+					ndcX,
+					ndcY,
+					this.camera,
+					managed.instance,
+				);
+				if (picked) {
+					state.updateSlotRig(state.activeId, { selectedBone: picked });
+				}
+			},
+			opts,
+		);
+	}
+
+	private resize(): void {
+		if (this.disposed) return;
+		const width = Math.max(1, Math.floor(this.container.clientWidth));
+		const height = Math.max(1, Math.floor(this.container.clientHeight));
+		const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+		this.renderer.setPixelRatio(dpr);
+		this.renderer.setSize(width, height, false);
+		this.camera.aspect = width / height;
+		this.camera.updateProjectionMatrix();
+		this.updateGalleryBackgroundFit(width, height);
+
+		const vp = useStudioStore.getState().viewport;
+		if (vp.width !== width || vp.height !== height || vp.dpr !== dpr) {
+			useStudioStore.getState().setViewport({ width, height, dpr });
+		}
+	}
+
+	private updateGalleryBackgroundFit(viewW: number, viewH: number): void {
+		if (!this.galleryTexture) return;
+		const img = this.galleryTexture.image as { width?: number; height?: number } | undefined;
+		if (!img?.width || !img?.height || viewW <= 0 || viewH <= 0) return;
+
+		const imgAspect = img.width / img.height;
+		const viewAspect = viewW / viewH;
+
+		if (imgAspect > viewAspect) {
+			const repeatX = viewAspect / imgAspect;
+			this.galleryTexture.repeat.set(repeatX, 1);
+			this.galleryTexture.offset.set((1 - repeatX) / 2, 0);
+		} else {
+			const repeatY = imgAspect / viewAspect;
+			this.galleryTexture.repeat.set(1, repeatY);
+			this.galleryTexture.offset.set(0, (1 - repeatY) / 2);
+		}
+		this.galleryTexture.needsUpdate = true;
+	}
+
+	private loop = (nowMs: number): void => {
+		if (this.disposed) return;
+		this.rafId = requestAnimationFrame(this.loop);
+		if (this.capturing) {
+			this.lastFrameMs = nowMs;
+			return;
+		}
+
+		const rawDt = Math.max(0, Math.min(0.05, (nowMs - this.lastFrameMs) / 1000));
+		this.lastFrameMs = nowMs;
+
+		const state = useStudioStore.getState();
+
+		// 1. Sync environment, theme, lights, background
+		this.syncEnvironment(state.stage, state.theme);
+
+		// 2. Sync slots (loading/disposing NKAS SDP packs & cross-retarget packs)
+		this.syncSlots(state);
+
+		// 3. Sync donor weapon/acc swaps & mounted props
+		this.propManager.syncAllSlotDonors(
+			state.slots,
+			this.managedSlots,
+			state.stage,
+			state.manifestVersion,
+			state.variantMap,
+		);
+		this.propManager.syncMountedProps(
+			state.props,
+			this.managedSlots,
+			state.localModels,
+			state.manifestVersion,
+			state.variantMap,
+		);
+
+		// 4. Sync active slot duration into timeline
+		this.syncTimelineDuration(state);
+
+		// 5. Advance playback clock
+		const tl = useStudioStore.getState().timeline;
+		let timeSec = tl.time;
+		let wrappedOrSeeked = false;
+
+		if (tl.seekRevision !== this.lastSeekRevision) {
+			this.lastSeekRevision = tl.seekRevision;
+			wrappedOrSeeked = true;
+		} else if (tl.playing && tl.duration > 0) {
+			const minT = Math.max(0, Math.min(tl.trimStart, tl.duration));
+			const maxT = Math.max(minT + 1 / 60, Math.min(tl.trimEnd, tl.duration));
+			let nextT = timeSec + rawDt * tl.speed;
+			if (nextT >= maxT) {
+				if (tl.loop) {
+					const span = Math.max(maxT - minT, 1 / 60);
+					nextT = minT + ((nextT - minT) % span);
+				} else {
+					nextT = maxT;
+					useStudioStore.getState().updateTimeline({ playing: false, time: nextT });
+				}
+			} else if (nextT < minT) {
+				nextT = minT;
+			}
+			timeSec = nextT;
+			useStudioStore.setState((s) => ({
+				timeline: { ...s.timeline, time: nextT },
+			}));
+		}
+
+		// 6. Step pickup landing physics & evaluate all rigs
+		this.pickupDrag.step(rawDt);
+		this.evaluateAllSlots(timeSec, rawDt, wrappedOrSeeked, false);
+
+		// 7. Sync gizmo & skeleton overlay
+		const latest = useStudioStore.getState();
+		this.syncGizmo(latest);
+		this.syncSkeletonOverlay(latest);
+
+		// 8. Camera preset changes
+		if (latest.camera.revision !== this.lastCameraRevision) {
+			this.lastCameraRevision = latest.camera.revision;
+			this.applyCameraPreset(latest.camera.preset);
+		}
+
+		// 9. Update controls & render
+		this.controls.update();
+		this.renderer.render(this.scene, this.camera);
+	};
+
+	private syncEnvironment(stage: StageSettings, theme: SiteTheme): void {
+		if (theme !== this.lastTheme) {
+			this.lastTheme = theme;
+			this.floorGrid.setTheme(theme);
+			this.hemiLight.intensity = theme === "light" ? 1.05 : 0.85;
+		}
+
+		this.floorGrid.setGridVisible(stage.floorGrid);
+		this.floorGrid.setShadowVisible(stage.shadow && stage.shading !== "wireframe");
+
+		// Key light follows animeAngle so Soft Lit & shadows rotate harmoniously with Anime Cel
+		computeAnimeLightDirection(stage.animeAngle, this.tmpLightDir);
+		this.keyLight.position.copy(this.tmpLightDir).multiplyScalar(6.5);
+		this.keyLight.position.y = Math.max(2.2, this.keyLight.position.y);
+		this.keyLight.castShadow = stage.shadow && stage.shading !== "wireframe";
+
+		// Background sync
+		const bgSig = `${stage.background}|${stage.solidColor}|${stage.galleryUrl ?? ""}`;
+		if (bgSig !== this.lastBgSig) {
+			this.lastBgSig = bgSig;
+			if (stage.background === "solid") {
+				this.scene.background = new THREE.Color(stage.solidColor || "#101112");
+				this.renderer.setClearColor(stage.solidColor || "#101112", 1);
+			} else if (stage.background === "chroma") {
+				this.scene.background = new THREE.Color(0x00ff00);
+				this.renderer.setClearColor(0x00ff00, 1);
+			} else if (stage.background === "gallery" && stage.galleryUrl) {
+				this.scene.background = this.galleryTexUrl === stage.galleryUrl ? this.galleryTexture : null;
+				this.renderer.setClearColor(0x000000, this.scene.background ? 1 : 0);
+				this.loadGalleryTexture(stage.galleryUrl);
+			} else {
+				// "studio" (CSS radial gradient behind alpha WebGL canvas) or "transparent"
+				this.scene.background = null;
+				this.renderer.setClearColor(0x000000, 0);
+			}
+		}
+
+		// Stage shading / outline sync across all loaded rigs & props
+		const stageSig = `${stage.shading}|${stage.animeAngle}|${stage.animeShade}|${stage.animeShine}|${stage.animeRim}|${stage.animeExposure}|${stage.outline}|${stage.outlineWidth}|${stage.outlineColor}|${stage.shadow}`;
+		if (stageSig !== this.lastStageSig) {
+			const modeChanged = this.lastStageShading !== stage.shading;
+			this.lastStageShading = stage.shading;
+			this.lastStageSig = stageSig;
+
+			const showOutline = stage.outline && stage.shading !== "wireframe";
+			for (const managed of this.managedSlots.values()) {
+				if (!managed.instance) continue;
+				if (modeChanged || managed.lastShadingKey !== stage.shading) {
+					applyShading(managed.instance, stage);
+					managed.lastShadingKey = stage.shading;
+				} else {
+					updateShadingUniforms(managed.instance, stage);
+				}
+				updateOutlines(
+					managed.instance,
+					showOutline,
+					stage.outlineWidth,
+					stage.outlineColor,
+				);
+			}
+			this.propManager.applyStageToAll(stage, modeChanged);
+		}
+	}
+
+	private loadGalleryTexture(url: string): void {
+		if (this.galleryTexUrl === url && this.galleryTexture) {
+			this.scene.background = this.galleryTexture;
+			this.renderer.setClearColor(0x000000, 1);
+			this.updateGalleryBackgroundFit(
+				this.container.clientWidth,
+				this.container.clientHeight,
+			);
+			return;
+		}
+		this.galleryTexUrl = url;
+		const img = new Image();
+		img.crossOrigin = "anonymous";
+		img.decoding = "async";
+		img.fetchPriority = "high";
+		img.onload = () => {
+			if (this.disposed || this.galleryTexUrl !== url) return;
+			const tex = new THREE.Texture(img);
+			tex.colorSpace = THREE.SRGBColorSpace;
+			tex.minFilter = THREE.LinearFilter;
+			tex.magFilter = THREE.LinearFilter;
+			tex.generateMipmaps = false;
+			tex.needsUpdate = true;
+			if (this.galleryTexture) this.galleryTexture.dispose();
+			this.galleryTexture = tex;
+			if (useStudioStore.getState().stage.background === "gallery") {
+				this.scene.background = tex;
+				this.renderer.setClearColor(0x000000, 1);
+				this.updateGalleryBackgroundFit(
+					this.container.clientWidth,
+					this.container.clientHeight,
+				);
+			}
+		};
+		img.onerror = (err) => {
+			console.warn("[SceneManager] Failed loading NKAS gallery backdrop:", url, err);
+		};
+		img.src = url;
+	}
+
+	private syncSlots(state: ReturnType<typeof useStudioStore.getState>): void {
+		const activeIds = new Set(state.slots.map((s) => s.id));
+
+		// Remove deleted slots
+		for (const [id, managed] of this.managedSlots) {
+			if (!activeIds.has(id)) {
+				this.disposeManagedSlot(managed);
+				this.managedSlots.delete(id);
+			}
+		}
+
+		const catalogReady = state.catalogStatus === "ready";
+
+		for (const slot of state.slots) {
+			let managed = this.managedSlots.get(slot.id);
+			if (!managed) {
+				const slotGroup = new THREE.Group();
+				slotGroup.name = `EnikkSlot_${slot.id}`;
+				this.scene.add(slotGroup);
+				managed = {
+					id: slot.id,
+					slotGroup,
+					instance: null,
+					animator: null,
+					spring: null,
+					actorKey: "",
+					motionKey: "",
+					motionPack: null,
+					actorAbort: null,
+					motionAbort: null,
+					lastShadingKey: "",
+					lastClipKey: "",
+				};
+				this.managedSlots.set(slot.id, managed);
+			}
+
+			// Actor load check
+			const desiredActorKey = slot.actor.startsWith("local:")
+				? slot.actor
+				: catalogReady && state.variantMap[slot.actor]
+					? `${slot.actor}@${state.manifestVersion}`
+					: "";
+
+			if (desiredActorKey && managed.actorKey !== desiredActorKey) {
+				managed.actorKey = desiredActorKey;
+				this.loadActorForSlot(managed, slot.actor, state);
+			}
+
+			// Cross-character motion pack load check
+			const desiredMotionKey =
+				slot.motion === slot.actor
+					? "__SAME__"
+					: slot.motion.startsWith("local:")
+						? "__SAME__"
+						: catalogReady && state.variantMap[slot.motion]
+							? `${slot.motion}@${state.manifestVersion}`
+							: "";
+
+			if (desiredMotionKey && managed.motionKey !== desiredMotionKey) {
+				managed.motionKey = desiredMotionKey;
+				if (desiredMotionKey === "__SAME__") {
+					managed.motionAbort?.abort();
+					managed.motionAbort = null;
+					managed.motionPack = managed.instance?.pack ?? null;
+					if (managed.animator) {
+						managed.animator.setMotionPack(managed.motionPack);
+						this.publishSlotRuntimeMeta(managed);
+					}
+				} else {
+					this.loadMotionPackForSlot(managed, slot.motion, state);
+				}
+			}
+		}
+	}
+
+	private loadActorForSlot(
+		managed: ManagedSlot,
+		actorId: string,
+		stateSnapshot: ReturnType<typeof useStudioStore.getState>,
+	): void {
+		managed.actorAbort?.abort();
+		const abort = new AbortController();
+		managed.actorAbort = abort;
+
+		const variant = stateSnapshot.variantMap[actorId];
+		const localEntry = actorId.startsWith("local:")
+			? stateSnapshot.localModels[actorId]
+			: undefined;
+
+		useStudioStore.getState().updateSlotRuntime(managed.id, {
+			status: "loading",
+			progress: 0,
+			loadedBytes: 0,
+			totalBytes: variant?.packBytes ?? localEntry?.size ?? 0,
+			error: undefined,
+		});
+
+		void (async () => {
+			try {
+				let instance: ParsedChibiInstance;
+				if (localEntry) {
+					instance = await loadLocalGlbInstance(localEntry.file);
+				} else if (variant) {
+					const pack = await fetchSdpPack(
+						actorId,
+						variant.pack,
+						stateSnapshot.manifestVersion,
+						(loaded, total) => {
+							if (abort.signal.aborted) return;
+							const denom = total || variant.packBytes || 1;
+							useStudioStore.getState().updateSlotRuntime(managed.id, {
+								status: "loading",
+								loadedBytes: loaded,
+								totalBytes: total || variant.packBytes,
+								progress: Math.min(1, loaded / denom),
+							});
+						},
+						abort.signal,
+					);
+					if (abort.signal.aborted) return;
+					instance = await instantiateSdpPack(pack);
+				} else {
+					throw new Error(`Chibi variant not found in NKAS manifest: ${actorId}`);
+				}
+
+				if (abort.signal.aborted || this.disposed) {
+					instance.dispose();
+					return;
+				}
+
+				// Clean up old instance on this slot
+				this.clearSlotInstance(managed);
+
+				const currentState = useStudioStore.getState();
+				const currentSlot = currentState.slots.find((s) => s.id === managed.id);
+				if (!currentSlot) {
+					instance.dispose();
+					return;
+				}
+
+				managed.instance = instance;
+				managed.slotGroup.add(instance.scene);
+
+				// Attach smooth outlines & apply current shading pipeline
+				attachOutlines(instance);
+				applyShading(instance, currentState.stage);
+				managed.lastShadingKey = currentState.stage.shading;
+				updateOutlines(
+					instance,
+					currentState.stage.outline && currentState.stage.shading !== "wireframe",
+					currentState.stage.outlineWidth,
+					currentState.stage.outlineColor,
+				);
+
+				// Determine motion pack (either own pack or previously loaded cross-retarget pack)
+				const motionPack =
+					currentSlot.motion === actorId
+						? instance.pack
+						: (managed.motionPack ?? instance.pack);
+				managed.motionPack = motionPack;
+
+				managed.animator = new SdpAnimator(instance, motionPack);
+				managed.spring = new SpringBoneSolver(instance, currentSlot.rig.spring);
+
+				// Ensure current slot clip is valid on the active motion source
+				const availClips = managed.animator.getAvailableClips();
+				if (availClips.length > 0 && !availClips.includes(currentSlot.clip)) {
+					const fallbackClip = pickDefaultIdleClip(
+						motionPack?.variantId ?? actorId,
+						availClips,
+					);
+					if (fallbackClip) {
+						useStudioStore.setState((s) => ({
+							slots: s.slots.map((sl) =>
+								sl.id === managed.id ? { ...sl, clip: fallbackClip } : sl,
+							),
+						}));
+					}
+				}
+
+				this.publishSlotRuntimeMeta(managed);
+
+				// Snap immediately to current timeline time & warm up spring bones
+				const latestState = useStudioStore.getState();
+				const latestSlot = latestState.slots.find((s) => s.id === managed.id);
+				if (latestSlot && managed.animator) {
+					managed.animator.evaluate(
+						latestState.timeline.time,
+						latestSlot,
+						latestState.timeline.chainSequence,
+					);
+					managed.spring?.warmup(16);
+				}
+
+				// Auto-frame camera on initial first load of slot 1
+				if (this.lastCameraRevision <= 0 && managed.id === 1) {
+					this.applyCameraPreset(latestState.camera.preset);
+					this.lastCameraRevision = latestState.camera.revision;
+				}
+			} catch (err) {
+				if (abort.signal.aborted || this.disposed) return;
+				const message = err instanceof Error ? err.message : String(err);
+				console.error(`[SceneManager] Failed loading actor ${actorId}:`, err);
+				useStudioStore.getState().updateSlotRuntime(managed.id, {
+					status: "error",
+					error: message,
+				});
+			}
+		})();
+	}
+
+	private loadMotionPackForSlot(
+		managed: ManagedSlot,
+		motionId: string,
+		stateSnapshot: ReturnType<typeof useStudioStore.getState>,
+	): void {
+		managed.motionAbort?.abort();
+		const abort = new AbortController();
+		managed.motionAbort = abort;
+
+		const variant = stateSnapshot.variantMap[motionId];
+		if (!variant) return;
+
+		void (async () => {
+			try {
+				const pack = await fetchSdpPack(
+					motionId,
+					variant.pack,
+					stateSnapshot.manifestVersion,
+					undefined,
+					abort.signal,
+				);
+				if (abort.signal.aborted || this.disposed) return;
+
+				managed.motionPack = pack;
+				if (managed.animator) {
+					managed.animator.setMotionPack(pack);
+					const currentSlot = useStudioStore
+						.getState()
+						.slots.find((s) => s.id === managed.id);
+					const avail = Object.keys(pack.hdr.clips);
+					if (currentSlot && avail.length > 0 && !avail.includes(currentSlot.clip)) {
+						const fallback = pickDefaultIdleClip(motionId, avail);
+						if (fallback) {
+							useStudioStore.setState((s) => ({
+								slots: s.slots.map((sl) =>
+									sl.id === managed.id ? { ...sl, clip: fallback } : sl,
+								),
+							}));
+						}
+					}
+					this.publishSlotRuntimeMeta(managed);
+					managed.spring?.warmup(12);
+				}
+			} catch (err) {
+				if (abort.signal.aborted || this.disposed) return;
+				console.warn(`[SceneManager] Failed loading motion pack ${motionId}:`, err);
+			}
+		})();
+	}
+
+	private publishSlotRuntimeMeta(managed: ManagedSlot): void {
+		if (!managed.instance) return;
+		const actorClips = managed.instance.pack
+			? Object.keys(managed.instance.pack.hdr.clips)
+			: managed.instance.glbAnimations.map((c) => c.name);
+		const motionClips = managed.motionPack
+			? Object.keys(managed.motionPack.hdr.clips)
+			: actorClips;
+
+		const clipMeta: Record<string, ClipSummary> = {};
+		if (managed.motionPack) {
+			for (const [name, entry] of Object.entries(managed.motionPack.hdr.clips)) {
+				clipMeta[name] = {
+					frames: entry.frames,
+					duration: entry.duration,
+					fps: entry.fps,
+					loop: entry.loop,
+					humanoid: entry.humanoid,
+				};
+			}
+		} else {
+			for (const c of managed.instance.glbAnimations) {
+				clipMeta[c.name] = {
+					frames: Math.max(1, Math.round(c.duration * 30)),
+					duration: c.duration,
+					fps: 30,
+					loop: true,
+				};
+			}
+		}
+
+		const sourceBones = managed.motionPack
+			? [...managed.motionPack.hdr.bones]
+			: [...managed.instance.bonePaths];
+
+		useStudioStore.getState().updateSlotRuntime(managed.id, {
+			status: "ready",
+			progress: 1,
+			error: undefined,
+			actorClips,
+			motionClips,
+			clipMeta,
+			bones: [...managed.instance.bonePaths],
+			sourceBones,
+			meshRoles: [...managed.instance.meshRoles],
+			springBoneCount: managed.spring?.count ?? 0,
+		});
+	}
+
+	private syncTimelineDuration(state: ReturnType<typeof useStudioStore.getState>): void {
+		const activeSlot = state.slots.find((s) => s.id === state.activeId);
+		const managed = activeSlot ? this.managedSlots.get(activeSlot.id) : undefined;
+		if (!activeSlot || !managed?.animator) return;
+
+		const key = `${activeSlot.id}|${activeSlot.motion}|${activeSlot.clip}|${activeSlot.clipChain.join(",")}|${state.timeline.chainSequence}|${managed.motionPack?.variantId ?? ""}`;
+		if (key === this.lastDurationKey) return;
+		this.lastDurationKey = key;
+
+		const duration = managed.animator.getTotalDuration(
+			activeSlot,
+			state.timeline.chainSequence,
+		);
+		const prevTl = state.timeline;
+		const wasFullTrim = Math.abs(prevTl.trimEnd - prevTl.duration) < 0.05 || prevTl.trimEnd <= 0;
+		const nextTrimEnd = wasFullTrim ? duration : Math.min(prevTl.trimEnd, duration);
+		const nextTrimStart = Math.min(prevTl.trimStart, Math.max(0, nextTrimEnd - 1 / 30));
+		const nextTime = Math.min(prevTl.time, duration);
+
+		useStudioStore.setState((s) => ({
+			timeline: {
+				...s.timeline,
+				duration,
+				trimStart: nextTrimStart,
+				trimEnd: Math.max(nextTrimStart + 1 / 30, nextTrimEnd),
+				time: nextTime,
+			},
+		}));
+	}
+
+	private evaluateAllSlots(
+		globalTime: number,
+		dtSec: number,
+		warmupPhysics: boolean,
+		isCapture: boolean,
+	): void {
+		const state = useStudioStore.getState();
+
+		for (const slot of state.slots) {
+			const managed = this.managedSlots.get(slot.id);
+			if (!managed) continue;
+
+			// Sync slot root transform (unless user is actively dragging this slot's gizmo)
+			const draggingThis =
+				this.gizmoDragging &&
+				this.gizmoTargetKind === "slot" &&
+				this.gizmoTargetId === slot.id;
+
+			if (!draggingThis) {
+				// Combine slot spatial position with pickup offset (3D drag or AdjustInspector sliders)
+				this.pickupDrag.getWorldOffset(slot.id, this.tmpVec);
+				const rtOffset = state.runtime[slot.id]?.pickupOffset;
+				const useSliderOffset =
+					!this.pickupDrag.isDragging &&
+					rtOffset &&
+					(Math.abs(rtOffset[0]) > 1e-4 || Math.abs(rtOffset[1]) > 1e-4) &&
+					this.tmpVec.lengthSq() < 1e-8;
+
+				const px = slot.position[0] + (useSliderOffset ? rtOffset[0] : this.tmpVec.x);
+				const py = slot.position[1] + (useSliderOffset ? rtOffset[1] : this.tmpVec.y);
+				const pz = slot.position[2] + (useSliderOffset ? 0 : this.tmpVec.z);
+
+				managed.slotGroup.position.set(px, py, pz);
+				managed.slotGroup.rotation.set(
+					slot.rotation[0] * DEG2RAD,
+					slot.rotation[1] * DEG2RAD,
+					slot.rotation[2] * DEG2RAD,
+					"XYZ",
+				);
+				managed.slotGroup.scale.set(
+					slot.scale[0] || 0.01,
+					slot.scale[1] || 0.01,
+					slot.scale[2] || 0.01,
+				);
+			}
+
+			if (!managed.animator || !managed.instance) continue;
+
+			// Restore spring overrides before fresh clip sampling
+			managed.spring?.restoreBasePose();
+
+			// Wrap time cleanly for secondary slots with different clip durations
+			const slotDur = managed.animator.getTotalDuration(slot, state.timeline.chainSequence);
+			const slotTime =
+				slot.id === state.activeId || slotDur <= 0
+					? globalTime
+					: state.timeline.loop
+						? globalTime % Math.max(slotDur, 1 / 30)
+						: Math.min(globalTime, slotDur);
+
+			managed.animator.evaluate(slotTime, slot, state.timeline.chainSequence);
+
+			// Reset spring physics cleanly whenever clip/motion/facing/mirror changes
+			// so sudden frontYaw snaps (e.g. idle 63° -> talk_1 -1.7°) never fling hair!
+			const clipKey = `${slot.motion}|${slot.clip}|${slot.clipChain.join(",")}|${slot.rig.alignFront}|${slot.rig.mirror ? 1 : 0}`;
+			const clipChanged = managed.lastClipKey !== clipKey;
+			managed.lastClipKey = clipKey;
+
+			// Secondary hair/skirt spring physics (automatically skips bones already keyframe-animated)
+			if (managed.spring) {
+				managed.spring.updateSettings(slot.rig.spring);
+				managed.spring.setAnimatedPaths(managed.animator.getActivelyAnimatedBones());
+				this.tmpMutedSet.clear();
+				for (const path in slot.rig.overrides) {
+					if (slot.rig.overrides[path]?.muted) this.tmpMutedSet.add(path);
+				}
+				managed.spring.setExcluded(this.tmpMutedSet);
+
+				if (clipChanged || warmupPhysics) {
+					managed.spring.warmup(isCapture ? 24 : 10);
+				} else {
+					managed.spring.step(dtSec);
+				}
+			}
+
+			managed.slotGroup.updateWorldMatrix(true, true);
+		}
+	}
+
+	private syncGizmo(state: ReturnType<typeof useStudioStore.getState>): void {
+		const mode = state.ui.gizmo;
+		if (mode === "off" || this.capturing) {
+			if (this.transformControls.object) {
+				this.transformControls.detach();
+			}
+			this.transformHelper.visible = false;
+			this.gizmoTargetKind = null;
+			this.gizmoTargetId = null;
+			return;
+		}
+
+		const threeMode =
+			mode === "move" ? "translate" : mode === "rotate" ? "rotate" : "scale";
+		if (this.transformControls.mode !== threeMode) {
+			this.transformControls.setMode(threeMode);
+		}
+
+		let targetObj: THREE.Object3D | null = null;
+		let kind: "slot" | "prop" | null = null;
+		let id: number | string | null = null;
+
+		if (state.selectedProp) {
+			targetObj = this.propManager.getPropObject(state.selectedProp);
+			if (targetObj) {
+				kind = "prop";
+				id = state.selectedProp;
+			}
+		}
+		if (!targetObj) {
+			const managed = this.managedSlots.get(state.activeId);
+			if (managed) {
+				targetObj = managed.slotGroup;
+				kind = "slot";
+				id = managed.id;
+			}
+		}
+
+		this.gizmoTargetKind = kind;
+		this.gizmoTargetId = id;
+
+		if (targetObj) {
+			if (this.transformControls.object !== targetObj) {
+				this.transformControls.attach(targetObj);
+			}
+			this.transformHelper.visible = true;
+		} else {
+			if (this.transformControls.object) this.transformControls.detach();
+			this.transformHelper.visible = false;
+		}
+	}
+
+	private commitGizmoToStore(): void {
+		if (!this.gizmoDragging || !this.transformControls.object || !this.gizmoTargetKind) return;
+		const obj = this.transformControls.object;
+		const pos: Vec3 = [
+			round3(obj.position.x),
+			round3(obj.position.y),
+			round3(obj.position.z),
+		];
+		const rot: Vec3 = [
+			round1(obj.rotation.x * RAD2DEG),
+			round1(obj.rotation.y * RAD2DEG),
+			round1(obj.rotation.z * RAD2DEG),
+		];
+		const clampScale = (v: number) =>
+			Math.abs(v) < 0.05 ? (v < 0 ? -0.05 : 0.05) : round3(v);
+		const scl: Vec3 = [
+			clampScale(obj.scale.x),
+			clampScale(obj.scale.y),
+			clampScale(obj.scale.z),
+		];
+
+		const store = useStudioStore.getState();
+		if (this.gizmoTargetKind === "slot" && typeof this.gizmoTargetId === "number") {
+			store.setSlotTransform(this.gizmoTargetId, {
+				position: pos,
+				rotation: rot,
+				scale: scl,
+			});
+		} else if (this.gizmoTargetKind === "prop" && typeof this.gizmoTargetId === "string") {
+			store.updatePropTransform(this.gizmoTargetId, {
+				position: pos,
+				rotation: rot,
+				scale: scl,
+			});
+		}
+	}
+
+	private syncSkeletonOverlay(state: ReturnType<typeof useStudioStore.getState>): void {
+		const visible = state.ui.skeleton && !this.capturing;
+		this.skeletonOverlay.setVisible(visible);
+		if (!visible) return;
+
+		const activeSlot = state.slots.find((s) => s.id === state.activeId);
+		const managed = activeSlot ? this.managedSlots.get(activeSlot.id) : undefined;
+		this.skeletonOverlay.update(
+			managed?.instance ?? null,
+			activeSlot?.rig.selectedBone ?? null,
+		);
+	}
+
+	private computeSubjectsBounds(allSlots: boolean): THREE.Box3 {
+		const box = this.tmpBox.makeEmpty();
+		const state = useStudioStore.getState();
+		const ids = allSlots ? state.slots.map((s) => s.id) : [state.activeId];
+
+		for (const id of ids) {
+			const managed = this.managedSlots.get(id);
+			if (!managed?.instance) continue;
+			managed.slotGroup.updateWorldMatrix(true, true);
+
+			// Compute robust bounds from core body bone positions (skip hidden weapon mounts like talk_2 Prop1 at -107m!)
+			const bonePos = this.tmpVec;
+			let addedBones = 0;
+			const slotOrigin = managed.slotGroup.position;
+			for (const path of managed.instance.bonePaths) {
+				if (isWeaponBone(path)) continue;
+				const node = managed.instance.boneMap[path];
+				if (!node) continue;
+				bonePos.setFromMatrixPosition(node.matrixWorld);
+				if (bonePos.distanceToSquared(slotOrigin) > 16) continue;
+				box.expandByPoint(bonePos);
+				addedBones++;
+			}
+			if (addedBones > 0) {
+				// Pad slightly for head crown, boots, and weapon silhouette
+				box.min.x -= 0.42;
+				box.max.x += 0.42;
+				box.min.z -= 0.38;
+				box.max.z += 0.38;
+				box.max.y += 0.52;
+				box.min.y = Math.min(box.min.y, managed.slotGroup.position.y);
+			} else {
+				box.expandByObject(managed.slotGroup);
+			}
+		}
+
+		if (box.isEmpty()) {
+			box.set(new THREE.Vector3(-0.7, 0, -0.6), new THREE.Vector3(0.7, 2.3, 0.6));
+		}
+		return box;
+	}
+
+	applyCameraPreset(preset: CameraPreset): void {
+		const state = useStudioStore.getState();
+		this.controls.resetPitch();
+
+		if (preset === "face") {
+			const managed = this.managedSlots.get(state.activeId);
+			let focus = new THREE.Vector3(0, 1.48, 0);
+			if (managed?.instance) {
+				managed.slotGroup.updateWorldMatrix(true, true);
+				let headNode: THREE.Object3D | null = null;
+				for (const path of managed.instance.bonePaths) {
+					if (canonicalBoneKey(path) === "bip001 head") {
+						headNode = managed.instance.boneMap[path] ?? null;
+						break;
+					}
+				}
+				if (headNode) {
+					focus.setFromMatrixPosition(headNode.matrixWorld);
+					focus.y += 0.14;
+				} else {
+					const b = this.computeSubjectsBounds(false);
+					b.getCenter(focus);
+					focus.y = b.min.y + (b.max.y - b.min.y) * 0.72;
+				}
+			}
+			this.controls.target.copy(focus);
+			this.camera.position.set(focus.x + 0.16, focus.y + 0.04, focus.z + 1.95);
+			this.controls.update();
+			return;
+		}
+
+		const frameAll = preset === "squad" || preset === "fitCrop" || state.slots.length > 1;
+		const box = this.computeSubjectsBounds(frameAll);
+		box.getSize(this.tmpSize);
+		box.getCenter(this.tmpCenter);
+
+		const vFovRad = this.camera.fov * DEG2RAD;
+		let effectiveAspect = this.camera.aspect;
+
+		// If Fit Crop is requested, compute tight distance inside the active crop rectangle!
+		let cropFractionH = 1;
+		if (preset === "fitCrop") {
+			const crop = computeCropRect(
+				state.viewport.width,
+				state.viewport.height,
+				state.exportSettings,
+			);
+			cropFractionH = Math.max(0.2, crop.height / Math.max(1, state.viewport.height));
+			effectiveAspect = crop.width / Math.max(1, crop.height);
+		}
+
+		const halfH = Math.max(0.6, this.tmpSize.y * 0.5) / cropFractionH;
+		const halfW = Math.max(0.55, this.tmpSize.x * 0.5) / cropFractionH;
+		const hFovRad = 2 * Math.atan(Math.tan(vFovRad / 2) * effectiveAspect);
+
+		const distV = halfH / Math.tan(vFovRad / 2);
+		const distH = halfW / Math.tan(hFovRad / 2);
+		const dist = Math.max(distV, distH) * 1.18 + this.tmpSize.z * 0.35;
+
+		this.controls.target.copy(this.tmpCenter);
+
+		switch (preset) {
+			case "front":
+				this.camera.position.set(this.tmpCenter.x, this.tmpCenter.y + 0.08, this.tmpCenter.z + dist);
+				break;
+			case "side":
+				this.camera.position.set(this.tmpCenter.x + dist, this.tmpCenter.y + 0.1, this.tmpCenter.z);
+				break;
+			case "back":
+				this.camera.position.set(this.tmpCenter.x, this.tmpCenter.y + 0.1, this.tmpCenter.z - dist);
+				break;
+			case "squad":
+				this.camera.position.set(
+					this.tmpCenter.x,
+					this.tmpCenter.y + dist * 0.12,
+					this.tmpCenter.z + dist * 1.05,
+				);
+				break;
+			case "fitCrop": {
+				const dir = this.tmpVec
+					.subVectors(this.camera.position, this.controls.target)
+					.normalize();
+				if (dir.lengthSq() < 1e-4) dir.set(0.32, 0.08, 0.94).normalize();
+				this.camera.position.copy(this.tmpCenter).addScaledVector(dir, dist);
+				break;
+			}
+			case "threeQuarter":
+			case "reset":
+			default:
+				this.camera.position.set(
+					this.tmpCenter.x + dist * 0.36,
+					this.tmpCenter.y + dist * 0.12,
+					this.tmpCenter.z + dist * 0.93,
+				);
+				break;
+		}
+		this.controls.update();
+	}
+
+	// ─── Deterministic Export Capture Bridge ────────────────────────────────────
+
+	private async beginCapture(
+		width: number,
+		height: number,
+		transparent: boolean,
+		solidColor?: string,
+	): Promise<void> {
+		const state = useStudioStore.getState();
+		const currentSize = this.renderer.getSize(new THREE.Vector2());
+
+		this.savedCapture = {
+			width: currentSize.x,
+			height: currentSize.y,
+			dpr: this.renderer.getPixelRatio(),
+			aspect: this.camera.aspect,
+			background: this.scene.background,
+			clearAlpha: this.renderer.getClearAlpha(),
+			skeletonVisible: this.skeletonOverlay.group.visible,
+			gizmoVisible: this.transformHelper.visible,
+			gridVisible: state.stage.floorGrid,
+			shadowVisible: state.stage.shadow,
+			wasPlaying: state.timeline.playing,
+		};
+
+		this.capturing = true;
+
+		// Hide editor overlays cleanly during export
+		this.skeletonOverlay.setVisible(false);
+		this.transformHelper.visible = false;
+
+		if (transparent) {
+			this.scene.background = null;
+			this.renderer.setClearColor(0x000000, 0);
+			this.floorGrid.setGridVisible(false);
+		} else if (solidColor) {
+			this.scene.background = new THREE.Color(solidColor);
+			this.renderer.setClearColor(solidColor, 1);
+		}
+
+		// Render directly at target export resolution & aspect ratio
+		this.renderer.setPixelRatio(1);
+		this.renderer.setSize(width, height, false);
+		this.camera.aspect = width / Math.max(1, height);
+		this.camera.updateProjectionMatrix();
+		this.updateGalleryBackgroundFit(width, height);
+
+		// Warm up spring bones deterministically at the start time
+		this.evaluateAllSlots(state.timeline.trimStart, 1 / 60, true, true);
+	}
+
+	private async sampleAndRender(timeSec: number, dtSec: number): Promise<HTMLCanvasElement> {
+		this.evaluateAllSlots(timeSec, dtSec, false, true);
+		this.renderer.render(this.scene, this.camera);
+		return this.renderer.domElement;
+	}
+
+	private endCapture(): void {
+		const saved = this.savedCapture;
+		this.savedCapture = null;
+		this.capturing = false;
+		if (!saved || this.disposed) return;
+
+		this.renderer.setPixelRatio(saved.dpr);
+		this.renderer.setSize(saved.width, saved.height, false);
+		this.camera.aspect = saved.aspect;
+		this.camera.updateProjectionMatrix();
+		this.scene.background = saved.background;
+		this.renderer.setClearAlpha(saved.clearAlpha);
+		this.skeletonOverlay.setVisible(saved.skeletonVisible);
+		this.transformHelper.visible = saved.gizmoVisible;
+		this.floorGrid.setGridVisible(saved.gridVisible);
+		this.floorGrid.setShadowVisible(saved.shadowVisible);
+		this.updateGalleryBackgroundFit(saved.width, saved.height);
+		this.lastBgSig = "";
+		this.lastFrameMs = performance.now();
+	}
+
+	// ─── Cleanup & Disposal ─────────────────────────────────────────────────────
+
+	private clearSlotInstance(managed: ManagedSlot): void {
+		if (managed.spring) {
+			managed.spring.dispose();
+			managed.spring = null;
+		}
+		if (managed.animator) {
+			managed.animator.dispose();
+			managed.animator = null;
+		}
+		if (managed.instance) {
+			detachOutlines(managed.instance);
+			disposeShading(managed.instance);
+			managed.instance.scene.removeFromParent();
+			managed.instance.dispose();
+			managed.instance = null;
+		}
+	}
+
+	private disposeManagedSlot(managed: ManagedSlot): void {
+		managed.actorAbort?.abort();
+		managed.motionAbort?.abort();
+		this.clearSlotInstance(managed);
+		managed.slotGroup.removeFromParent();
+	}
+
+	dispose(): void {
+		if (this.disposed) return;
+		this.disposed = true;
+		if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+
+		useStudioStore.getState().setSceneBridge(null);
+		if (window.enikkStudio === this) {
+			delete window.enikkStudio;
+		}
+
+		this.eventAbort.abort();
+		this.resizeObserver.disconnect();
+		this.pickupDrag.dispose();
+		this.propManager.dispose();
+		this.skeletonOverlay.dispose();
+		this.floorGrid.dispose();
+		this.transformControls.dispose();
+		this.controls.dispose();
+
+		for (const managed of this.managedSlots.values()) {
+			this.disposeManagedSlot(managed);
+		}
+		this.managedSlots.clear();
+
+		if (this.galleryTexture) {
+			this.galleryTexture.dispose();
+			this.galleryTexture = null;
+		}
+
+		this.renderer.dispose();
+		this.renderer.domElement.remove();
+	}
+}

@@ -1,0 +1,294 @@
+import { useEffect, useRef } from "react";
+import { ExportModal } from "./components/ExportModal";
+import { FooterBar } from "./components/FooterBar";
+import { GuideModal } from "./components/GuideModal";
+import { LeftDrawer } from "./components/LeftDrawer";
+import { MusicPanel } from "./components/MusicPanel";
+import { RightInspector } from "./components/RightInspector";
+import { TimelineDock } from "./components/TimelineDock";
+import { TopBar } from "./components/TopBar";
+import { Viewport3D } from "./components/Viewport3D";
+import { fetchNkasCatalog } from "./services/nkasCatalog";
+import { applyUrlStateToStore } from "./services/urlState";
+import { jukeboxStreamUrl, useAudioStore } from "./store/useAudioStore";
+import { useStudioStore } from "./store/useStudioStore";
+
+function isEditableElement(target: EventTarget | null): boolean {
+	if (!(target instanceof HTMLElement)) return false;
+	const tag = target.tagName;
+	return (
+		tag === "INPUT" ||
+		tag === "TEXTAREA" ||
+		tag === "SELECT" ||
+		target.isContentEditable
+	);
+}
+
+export function App() {
+	const theme = useStudioStore((s) => s.theme);
+	const ui = useStudioStore((s) => s.ui);
+	const stageBackground = useStudioStore((s) => s.stage.background);
+
+	const activeTrack = useAudioStore((s) => s.activeTrack);
+	const bgmPlaying = useAudioStore((s) => s.playing);
+	const bgmLoop = useAudioStore((s) => s.loop);
+	const bgmMuted = useAudioStore((s) => s.muted);
+	const bgmMaster = useAudioStore((s) => s.master);
+	const bgmLevel = useAudioStore((s) => s.bgm);
+	const effectiveBgmGain = useAudioStore((s) => s.effectiveBgmGain);
+	const setPlaybackTimes = useAudioStore((s) => s.setPlaybackTimes);
+	const setAudioPlaying = useAudioStore((s) => s.setPlaying);
+
+	const audioRef = useRef<HTMLAudioElement | null>(null);
+	const loadedBgmRef = useRef<string | null>(null);
+
+	// Sync Enikk theme attribute on documentElement
+	useEffect(() => {
+		document.documentElement.dataset.theme = theme;
+	}, [theme]);
+
+	// Mount bootstrap: URL state restoration + NKAS catalog fetch
+	useEffect(() => {
+		applyUrlStateToStore();
+
+		let cancelled = false;
+		const store = useStudioStore.getState();
+		store.setCatalogLoading();
+
+		fetchNkasCatalog()
+			.then((catalog) => {
+				if (cancelled) return;
+				useStudioStore
+					.getState()
+					.setCatalogReady(catalog.version, catalog.variants, catalog.squads);
+			})
+			.catch((err: unknown) => {
+				if (cancelled) return;
+				useStudioStore
+					.getState()
+					.setCatalogError(
+						err instanceof Error ? err.message : "Failed to load NKAS catalog",
+					);
+			});
+
+		return () => {
+			cancelled = true;
+		};
+	}, []);
+
+	// Global studio keyboard shortcuts
+	useEffect(() => {
+		const onKeyDown = (e: KeyboardEvent) => {
+			const state = useStudioStore.getState();
+
+			if (e.key === "Escape") {
+				state.setGizmo("off");
+				state.setPickupMode(false);
+				return;
+			}
+
+			if (isEditableElement(e.target)) return;
+
+			if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+				e.preventDefault();
+				state.setGuideOpen(!state.ui.guideOpen);
+				return;
+			}
+
+			// Ignore stage shortcuts when focus is inside an open modal dialog
+			if (e.target instanceof HTMLElement && e.target.closest("dialog")) {
+				return;
+			}
+
+			if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+			if (e.code === "Space" || e.key === " ") {
+				e.preventDefault();
+				const tl = state.timeline;
+				if (!tl.playing && tl.time >= tl.trimEnd - 0.005) {
+					state.seekTimeline(tl.trimStart);
+				}
+				state.updateTimeline({ playing: !tl.playing });
+				return;
+			}
+
+			if (e.key === "ArrowLeft") {
+				e.preventDefault();
+				state.stepTimelineFrame(-1);
+				return;
+			}
+
+			if (e.key === "ArrowRight") {
+				e.preventDefault();
+				state.stepTimelineFrame(1);
+				return;
+			}
+
+			if (e.key === "/") {
+				e.preventDefault();
+				if (state.ui.widen) state.setWiden(false);
+				state.setLeftOpen(true);
+				state.triggerSearchFocus();
+				return;
+			}
+
+			if (e.key === "[") {
+				e.preventDefault();
+				const tl = state.timeline;
+				const minGap = Math.min(tl.duration, 1 / 30);
+				const nextStart = Math.max(0, Math.min(tl.time, Math.max(0, tl.trimEnd - minGap)));
+				state.updateTimeline({ trimStart: nextStart });
+				return;
+			}
+
+			if (e.key === "]") {
+				e.preventDefault();
+				const tl = state.timeline;
+				const minGap = Math.min(tl.duration, 1 / 30);
+				const nextEnd = Math.min(
+					tl.duration,
+					Math.max(tl.time, Math.min(tl.duration, tl.trimStart + minGap)),
+				);
+				state.updateTimeline({ trimEnd: nextEnd });
+				return;
+			}
+
+			if (e.key >= "1" && e.key <= "5") {
+				const idx = Number.parseInt(e.key, 10) - 1;
+				const targetSlot = state.slots[idx];
+				if (targetSlot) {
+					e.preventDefault();
+					state.setActiveId(targetSlot.id);
+				}
+				return;
+			}
+
+			const lower = e.key.toLowerCase();
+			if (lower === "w") {
+				e.preventDefault();
+				state.setGizmo("move");
+			} else if (lower === "e") {
+				e.preventDefault();
+				state.setGizmo("rotate");
+			} else if (lower === "r") {
+				e.preventDefault();
+				state.setGizmo("scale");
+			} else if (lower === "x") {
+				e.preventDefault();
+				state.setSkeleton(!state.ui.skeleton);
+			} else if (lower === "p") {
+				e.preventDefault();
+				state.setPickupMode(!state.ui.pickupMode);
+			} else if (lower === "f") {
+				e.preventDefault();
+				state.triggerCameraPreset("fitCrop");
+			}
+		};
+
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, []);
+
+	// Persistent NKAS Jukebox BGM audio gain & loop sync
+	useEffect(() => {
+		const el = audioRef.current;
+		if (!el) return;
+		el.loop = bgmLoop;
+		el.volume = Math.max(0, Math.min(1, effectiveBgmGain()));
+	}, [bgmMuted, bgmMaster, bgmLevel, bgmLoop, effectiveBgmGain]);
+
+	// Persistent NKAS Jukebox BGM track source & play/pause sync
+	useEffect(() => {
+		const el = audioRef.current;
+		if (!el) return;
+
+		if (!activeTrack) {
+			el.pause();
+			if (loadedBgmRef.current !== null) {
+				loadedBgmRef.current = null;
+				el.removeAttribute("src");
+				el.load();
+			}
+			return;
+		}
+
+		if (loadedBgmRef.current !== activeTrack.bgm) {
+			loadedBgmRef.current = activeTrack.bgm;
+			el.src = jukeboxStreamUrl(activeTrack.bgm);
+			el.currentTime = 0;
+			el.load();
+		}
+
+		if (bgmPlaying) {
+			void el.play().catch(() => {
+				if (useAudioStore.getState().activeTrack?.bgm === activeTrack.bgm) {
+					setAudioPlaying(false);
+				}
+			});
+		} else {
+			el.pause();
+		}
+	}, [activeTrack, bgmPlaying, setAudioPlaying]);
+
+	return (
+		<div className="redesign" data-theme={theme}>
+			{/* Persistent NKAS Jukebox audio player */}
+			<audio
+				ref={audioRef}
+				id="enikk-bgm-audio"
+				data-enikk-bgm="true"
+				crossOrigin="anonymous"
+				preload="auto"
+				className="hidden"
+				onTimeUpdate={(e) => {
+					const a = e.currentTarget;
+					const dur =
+						Number.isFinite(a.duration) && a.duration > 0
+							? a.duration
+							: (activeTrack?.playTime ?? 0);
+					setPlaybackTimes(a.currentTime, dur);
+				}}
+				onLoadedMetadata={(e) => {
+					const a = e.currentTarget;
+					const dur =
+						Number.isFinite(a.duration) && a.duration > 0
+							? a.duration
+							: (activeTrack?.playTime ?? 0);
+					setPlaybackTimes(a.currentTime, dur);
+				}}
+				onEnded={() => {
+					if (!useAudioStore.getState().loop) {
+						setAudioPlaying(false);
+					}
+				}}
+			/>
+
+			<div className="studio-shell">
+				<TopBar />
+
+				<main className="studio-workspace">
+					{!ui.widen && <LeftDrawer />}
+
+					<div
+						className={`studio-stage-col ${
+							stageBackground === "transparent" ? "is-transparent-bg" : ""
+						}`}
+					>
+						<Viewport3D />
+						<TimelineDock />
+					</div>
+
+					{!ui.widen && ui.rightOpen && <RightInspector />}
+				</main>
+
+				<FooterBar />
+
+				<ExportModal />
+				<MusicPanel />
+				<GuideModal />
+			</div>
+		</div>
+	);
+}
+
+export default App;
