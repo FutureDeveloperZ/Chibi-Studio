@@ -1,0 +1,24 @@
+src/components/ClipPicker.tsx
+  h_0d2b7dea709e7c 139-169
+src/components/DirectorTimeline.tsx
+  h_0d2b7dea709e7c 159
+src/components/MotionBrowser.tsx
+  h_0d2b7dea709e7c 247-283
+src/engine/DirectorEngine.ts
+  h_0d2b7dea709e7c 452-457
+src/engine/SceneManager.ts
+  h_0d2b7dea709e7c 828-829,835-839,1180,1353-1354,1356,1366,1373,1383-1394,1398-1403,1407
+src/store/useStudioStore.ts
+  h_0d2b7dea709e7c 1276-1298
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "efaac3122b81417e29896f8c44022cdc3d6963a0",
+  "prompts": {},
+  "humans": {
+    "h_0d2b7dea709e7c": {
+      "author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    }
+  }
+}
