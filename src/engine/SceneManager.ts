@@ -25,7 +25,15 @@ import { isCustomDanceId } from "./BuiltInDances";
 import { CameraRig } from "./CameraRig";
 import { canonicalBoneKey, isWeaponBone } from "./canonicalBones";
 import { loadDanceSource, retargetDanceToInstance } from "./DanceRetargeter";
-import { computeDirectorDuration, evaluateDirectorForSlot } from "./DirectorEngine";
+import {
+	computeDirectorDuration,
+	evaluateDirectorCameraTrack,
+	evaluateDirectorForSlot,
+	evaluatePropTransformTrack,
+	evaluateSlotTransformTrack,
+	evaluateStageFxTrack,
+	evaluateStageTrack,
+} from "./DirectorEngine";
 import { FloorGrid } from "./FloorGrid";
 import { ModelOrbitControls } from "./ModelOrbitControls";
 import { attachOutlines, detachOutlines, updateOutlines } from "./OutlineEffect";
@@ -136,6 +144,9 @@ export class SceneManager {
 	private lastBgSig = "";
 	private lastStage3dId: string | null = null;
 	private lastStage3dSettingsSig = "";
+	private lastDirectorCamTime = -1;
+	private lastDirectorCamSig = "";
+	private directorCamUserOverride = false;
 	private captureTransparent = false;
 	private galleryTexUrl: string | null = null;
 	private galleryTexture: THREE.Texture | null = null;
@@ -217,6 +228,7 @@ export class SceneManager {
 		this.controls = new ModelOrbitControls(this.camera, canvas);
 		this.controls.target.set(0, 0.96, 0);
 		this.controls.onUserInput = () => {
+			this.directorCamUserOverride = true;
 			const st = useStudioStore.getState();
 			if (st.stage.cameraRig.motion === "path") {
 				st.updateCameraRig({ motion: "off" });
@@ -562,6 +574,36 @@ export class SceneManager {
 			beatBpm,
 			latestAfter.beatSync.offsetSec,
 		);
+
+		// Apply Director Camera 1 track keyframes (glides when playing/scrubbing, yields to free framing while paused)
+		const camKeys = latestAfter.director.cameraKeyframes;
+		const camSig = `${latestAfter.director.cameraTrackEnabled ? 1 : 0}|${camKeys.map((k) => `${k.id}:${k.t}:${k.ease}:${k.fov}`).join(",")}`;
+		const camTimeMoved = Math.abs(timeSec - this.lastDirectorCamTime) > 1e-4;
+		if (
+			latestAfter.director.cameraTrackEnabled &&
+			camKeys.length > 0 &&
+			(latestAfter.timeline.playing || camTimeMoved || camSig !== this.lastDirectorCamSig)
+		) {
+			if (latestAfter.timeline.playing || camTimeMoved) {
+				this.directorCamUserOverride = false;
+			}
+			this.lastDirectorCamTime = timeSec;
+			this.lastDirectorCamSig = camSig;
+			if (!this.directorCamUserOverride && !this.controls.isInteracting && !this.controls.isFlying) {
+				const pose = evaluateDirectorCameraTrack(camKeys, timeSec);
+				if (pose) {
+					this.camera.position.set(pose.position[0], pose.position[1], pose.position[2]);
+					this.controls.target.set(pose.target[0], pose.target[1], pose.target[2]);
+					this.camera.lookAt(this.controls.target);
+					if (Math.abs(this.camera.fov - pose.fov) > 0.01) {
+						this.camera.fov = pose.fov;
+						this.camera.updateProjectionMatrix();
+					}
+					this.cameraRig.captureBase(this.camera, this.controls);
+				}
+			}
+		}
+
 		this.cameraRig.apply(
 			timeSec,
 			latestAfter.timeline.duration,
@@ -585,11 +627,19 @@ export class SceneManager {
 			this.camera.updateProjectionMatrix();
 		}
 
+		// Director Stage keyframe overrides (light angle / exposure / fog density)
+		this.applyDirectorStageOverrides(latestAfter, timeSec);
+
+		const effectiveFx = evaluateStageFxTrack(
+			latestAfter.director.fxKeyframes,
+			latestAfter.stage.fx,
+			timeSec,
+		);
 		this.stageManager.update(timeSec, beatClock.pulse, this.camera);
 		this.stageFx.update(
 			timeSec,
 			beatClock.pulse,
-			latestAfter.stage.fx,
+			effectiveFx,
 			this.camera,
 			false,
 		);
@@ -1120,7 +1170,19 @@ export class SceneManager {
 		const managed = activeSlot ? this.managedSlots.get(activeSlot.id) : undefined;
 		if (!activeSlot || !managed?.animator) return;
 
-		const key = `${activeSlot.id}|${activeSlot.motion}|${activeSlot.clip}|${activeSlot.clipChain.join(",")}|${state.timeline.chainSequence}|${managed.motionPack?.variantId ?? ""}|${managed.animator.getCustomDance()?.danceId ?? ""}|${activeSlot.walkPath.enabled ? 1 : 0}|${activeSlot.walkPath.waypoints.length}|${activeSlot.walkPath.speed}|${activeSlot.walkPath.loopMode}|${state.director.danceCues.length}`;
+		const d = state.director;
+		const dirEndSig = [
+			d.durationSec ?? "auto",
+			...d.danceCues.map((c) => `${c.startSec + c.durationSec}`),
+			...Object.values(d.slotKeyframes).flatMap((l) => l.map((k) => k.t)),
+			...Object.values(d.propKeyframes).flatMap((l) => l.map((k) => k.t)),
+			...d.cameraKeyframes.map((k) => k.t),
+			...d.stageKeyframes.map((k) => k.t),
+			...d.fxKeyframes.map((k) => k.t),
+			...d.markers.map((m) => m.t),
+		].join(",");
+
+		const key = `${activeSlot.id}|${activeSlot.motion}|${activeSlot.clip}|${activeSlot.clipChain.join(",")}|${state.timeline.chainSequence}|${managed.motionPack?.variantId ?? ""}|${managed.animator.getCustomDance()?.danceId ?? ""}|${activeSlot.walkPath.enabled ? 1 : 0}|${activeSlot.walkPath.waypoints.length}|${activeSlot.walkPath.speed}|${activeSlot.walkPath.loopMode}|${dirEndSig}`;
 		if (key === this.lastDurationKey) return;
 		this.lastDurationKey = key;
 
@@ -1227,6 +1289,13 @@ export class SceneManager {
 				this.gizmoTargetId === slot.id;
 
 			const walkSample = sampleWalkPath(slot.walkPath, globalTime, slot.position);
+			const kfTransform = evaluateSlotTransformTrack(
+				state.director.slotKeyframes[slot.id],
+				globalTime,
+			);
+			const slotPos = kfTransform ? kfTransform.position : slot.position;
+			const slotRot = kfTransform ? kfTransform.rotation : slot.rotation;
+			const slotScale = kfTransform ? kfTransform.scale : slot.scale;
 
 			if (!draggingThis) {
 				// Combine slot spatial position with pickup offset (3D drag or AdjustInspector sliders)
@@ -1238,15 +1307,15 @@ export class SceneManager {
 					(Math.abs(rtOffset[0]) > 1e-4 || Math.abs(rtOffset[1]) > 1e-4) &&
 					this.tmpVec.lengthSq() < 1e-8;
 
-				const baseX = walkSample.active ? walkSample.position[0] : slot.position[0];
-				const baseZ = walkSample.active ? walkSample.position[2] : slot.position[2];
+				const baseX = walkSample.active ? walkSample.position[0] : slotPos[0];
+				const baseZ = walkSample.active ? walkSample.position[2] : slotPos[2];
 				const groundMaxY = walkSample.active ? walkSample.position[1] + 0.65 : 1.2;
 				const stageFloorY = has3DStage ? groundFn(baseX, baseZ, groundMaxY) : 0;
 				const baseY = walkSample.active
 					? has3DStage
 						? stageFloorY
 						: walkSample.position[1]
-					: slot.position[1] + stageFloorY;
+					: slotPos[1] + stageFloorY;
 
 				const px = baseX + (useSliderOffset ? rtOffset[0] : this.tmpVec.x);
 				const py = baseY + (useSliderOffset ? rtOffset[1] : this.tmpVec.y);
@@ -1256,17 +1325,17 @@ export class SceneManager {
 				const yawRad =
 					walkSample.active && slot.walkPath.facePath
 						? walkSample.yawRad
-						: slot.rotation[1] * DEG2RAD;
+						: slotRot[1] * DEG2RAD;
 				managed.slotGroup.rotation.set(
-					slot.rotation[0] * DEG2RAD,
+					slotRot[0] * DEG2RAD,
 					yawRad,
-					slot.rotation[2] * DEG2RAD,
+					slotRot[2] * DEG2RAD,
 					"XYZ",
 				);
 				managed.slotGroup.scale.set(
-					slot.scale[0] || 0.01,
-					slot.scale[1] || 0.01,
-					slot.scale[2] || 0.01,
+					slotScale[0] || 0.01,
+					slotScale[1] || 0.01,
+					slotScale[2] || 0.01,
 				);
 			}
 
@@ -1275,18 +1344,22 @@ export class SceneManager {
 			// Restore spring overrides before fresh clip sampling
 			managed.spring?.restoreBasePose();
 
-			// Headless director dance cue resolution (if user queued choreography cues)
+			// Director choreography cue resolution
 			const dirEval = evaluateDirectorForSlot(slot.id, state.director, globalTime);
 			const effectiveTime = dirEval.activeCue ? dirEval.cueLocalTime : globalTime;
 
-			// Wrap time cleanly for secondary slots with different clip durations
+			// Wrap time cleanly for secondary slots & non-looping director cues
 			const slotDur = managed.animator.getTotalDuration(slot, state.timeline.chainSequence);
-			const slotTime =
-				slot.id === state.activeId || slotDur <= 0
-					? effectiveTime
-					: state.timeline.loop
-						? effectiveTime % Math.max(slotDur, 1 / 30)
-						: Math.min(effectiveTime, slotDur);
+			let slotTime = effectiveTime;
+			if (dirEval.activeCue && slotDur > 0) {
+				slotTime = dirEval.cueLoop
+					? effectiveTime % Math.max(slotDur, 1 / 30)
+					: Math.min(effectiveTime, slotDur);
+			} else if (slot.id !== state.activeId && slotDur > 0) {
+				slotTime = state.timeline.loop
+					? effectiveTime % Math.max(slotDur, 1 / 30)
+					: Math.min(effectiveTime, slotDur);
+			}
 
 			// Determine timeScale (walk cadence OR beat-sync tempo lock for custom dances)
 			const activeDance = managed.animator.getCustomDance();
@@ -1340,6 +1413,66 @@ export class SceneManager {
 			}
 
 			managed.slotGroup.updateWorldMatrix(true, true);
+		}
+
+		// Evaluate Director keyframed transforms/visibility on mounted props
+		for (const prop of state.props) {
+			const draggingProp =
+				this.gizmoDragging &&
+				this.gizmoTargetKind === "prop" &&
+				this.gizmoTargetId === prop.id;
+			if (draggingProp) continue;
+			const propKf = evaluatePropTransformTrack(
+				state.director.propKeyframes[prop.id],
+				globalTime,
+			);
+			if (!propKf) continue;
+			const obj = this.propManager.getPropObject(prop.id);
+			if (!obj) continue;
+			obj.visible = propKf.visible;
+			obj.position.set(propKf.position[0], propKf.position[1], propKf.position[2]);
+			obj.rotation.set(
+				propKf.rotation[0] * DEG2RAD,
+				propKf.rotation[1] * DEG2RAD,
+				propKf.rotation[2] * DEG2RAD,
+				"XYZ",
+			);
+			obj.scale.set(
+				propKf.scale[0] || 0.01,
+				propKf.scale[1] || 0.01,
+				propKf.scale[2] || 0.01,
+			);
+			obj.updateWorldMatrix(true, true);
+		}
+	}
+
+	private applyDirectorStageOverrides(
+		state: ReturnType<typeof useStudioStore.getState>,
+		timeSec: number,
+	): void {
+		const ov = evaluateStageTrack(state.director.stageKeyframes, timeSec);
+		if (!ov) return;
+
+		computeAnimeLightDirection(ov.animeAngle, this.tmpLightDir);
+		this.keyLight.position.copy(this.tmpLightDir).multiplyScalar(6.5);
+		this.keyLight.position.y = Math.max(2.2, this.keyLight.position.y);
+
+		if (state.stage.shading === "animeCel") {
+			const stageWithAngle = { ...state.stage, animeAngle: ov.animeAngle };
+			for (const managed of this.managedSlots.values()) {
+				if (managed.instance) updateShadingUniforms(managed.instance, stageWithAngle);
+			}
+		}
+
+		if (state.stage.background === "stage3d" && state.stage.stage3d.activeId) {
+			this.stageManager.applySettings(
+				{
+					...state.stage.stage3d,
+					exposure: ov.exposure,
+					fogDensity: ov.fogDensity,
+				},
+				this.scene,
+			);
 		}
 	}
 
@@ -1659,6 +1792,21 @@ export class SceneManager {
 		const beatBpm = state.beatSync.sourceBpm ?? state.beatSync.manualBpm ?? 128;
 		const beatClock = computeBeatClock(timeSec, beatBpm, state.beatSync.offsetSec);
 		const trackPt = this.getTrackedWorldPoint(state);
+
+		if (state.director.cameraTrackEnabled && state.director.cameraKeyframes.length > 0) {
+			const pose = evaluateDirectorCameraTrack(state.director.cameraKeyframes, timeSec);
+			if (pose) {
+				this.camera.position.set(pose.position[0], pose.position[1], pose.position[2]);
+				this.controls.target.set(pose.target[0], pose.target[1], pose.target[2]);
+				this.camera.lookAt(this.controls.target);
+				if (Math.abs(this.camera.fov - pose.fov) > 0.01) {
+					this.camera.fov = pose.fov;
+					this.camera.updateProjectionMatrix();
+				}
+				this.cameraRig.captureBase(this.camera, this.controls);
+			}
+		}
+
 		this.cameraRig.apply(
 			timeSec,
 			state.timeline.duration,
@@ -1669,11 +1817,17 @@ export class SceneManager {
 			trackPt,
 			true,
 		);
+		this.applyDirectorStageOverrides(state, timeSec);
+		const effectiveFx = evaluateStageFxTrack(
+			state.director.fxKeyframes,
+			state.stage.fx,
+			timeSec,
+		);
 		this.stageManager.update(timeSec, beatClock.pulse, this.camera);
 		this.stageFx.update(
 			timeSec,
 			beatClock.pulse,
-			state.stage.fx,
+			effectiveFx,
 			this.camera,
 			this.captureTransparent,
 		);

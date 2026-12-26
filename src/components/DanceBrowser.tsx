@@ -94,6 +94,36 @@ export function DanceBrowser() {
 
 	const applyDanceToActive = (dance: CustomDanceEntry) => {
 		if (!activeSlot) return;
+		const st = useStudioStore.getState();
+		if (st.director.drawerOpen) {
+			const slotCues = st.director.danceCues.filter((c) => c.slotId === activeSlot.id);
+			const endOfLast = slotCues.reduce(
+				(max, c) => Math.max(max, c.startSec + c.durationSec),
+				0,
+			);
+			const startSec =
+				slotCues.length > 0
+					? Number(endOfLast.toFixed(2))
+					: st.timeline.playing
+						? 0
+						: Number(Math.max(0, st.timeline.time).toFixed(2));
+			st.addDirectorDanceCue({
+				slotId: activeSlot.id,
+				startSec,
+				durationSec: Number(Math.max(1.2, Math.min(dance.duration || 4, 15)).toFixed(2)),
+				motionId: dance.id,
+				clip: dance.name,
+				label: dance.name,
+				speed: 1,
+				offsetSec: 0,
+				loop: true,
+				blendSec: 0.2,
+			});
+			setSlotMotion(activeSlot.id, dance.id, dance.name);
+			st.seekTimeline(startSec);
+			updateTimeline({ playing: true });
+			return;
+		}
 		setSlotMotion(activeSlot.id, dance.id, dance.name);
 		updateTimeline({ playing: true, time: 0 });
 	};

@@ -1,5 +1,4 @@
 import {
-	Activity,
 	Clapperboard,
 	Expand,
 	Link2,
@@ -7,18 +6,16 @@ import {
 	Minimize2,
 	Pause,
 	Play,
-	Plus,
 	Repeat,
 	RotateCcw,
-	Route,
 	Shrink,
 	SkipBack,
 	SkipForward,
 	Square,
-	X,
 } from "lucide-react";
 import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
 import { getBuiltInDanceMeta, isCustomDanceId } from "../engine/BuiltInDances";
+import { hasDirectorContent } from "../engine/DirectorEngine";
 import { useStudioStore } from "../store/useStudioStore";
 
 const SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2] as const;
@@ -33,11 +30,9 @@ function formatSec(sec: number): string {
 export function TimelineDock() {
 	const timeline = useStudioStore((s) => s.timeline);
 	const widen = useStudioStore((s) => s.ui.widen);
-	const walkDrawMode = useStudioStore((s) => s.ui.walkDrawMode);
 	const slots = useStudioStore((s) => s.slots);
 	const activeId = useStudioStore((s) => s.activeId);
 	const userDances = useStudioStore((s) => s.userDances);
-	const beatSync = useStudioStore((s) => s.beatSync);
 	const director = useStudioStore((s) => s.director);
 	const cameraRig = useStudioStore((s) => s.stage.cameraRig);
 
@@ -45,13 +40,7 @@ export function TimelineDock() {
 	const seekTimeline = useStudioStore((s) => s.seekTimeline);
 	const stepTimelineFrame = useStudioStore((s) => s.stepTimelineFrame);
 	const setWiden = useStudioStore((s) => s.setWiden);
-	const setWalkDrawMode = useStudioStore((s) => s.setWalkDrawMode);
-	const clearSlotWalkPath = useStudioStore((s) => s.clearSlotWalkPath);
-	const updateBeatSync = useStudioStore((s) => s.updateBeatSync);
 	const setDirectorDrawerOpen = useStudioStore((s) => s.setDirectorDrawerOpen);
-	const addDirectorDanceCue = useStudioStore((s) => s.addDirectorDanceCue);
-	const removeDirectorDanceCue = useStudioStore((s) => s.removeDirectorDanceCue);
-	const clearDirectorDanceCues = useStudioStore((s) => s.clearDirectorDanceCues);
 
 	const activeSlot = slots.find((s) => s.id === activeId) ?? slots[0];
 	const railRef = useRef<HTMLDivElement | null>(null);
@@ -235,135 +224,13 @@ export function TimelineDock() {
 			: undefined;
 	const activeClipLabel = activeDanceMeta?.name ?? (activeSlot?.clip || "idle");
 	const activeWalkPts = activeSlot?.walkPath.waypoints.length ?? 0;
-	const activeSlotCues = activeSlot
-		? director.danceCues.filter((c) => c.slotId === activeSlot.id)
-		: [];
 	const hasDirectorActivity =
 		activeWalkPts >= 2 ||
 		cameraRig.pathKeyframes.length >= 2 ||
-		director.danceCues.length > 0;
-
-	const handlePinCue = () => {
-		if (!activeSlot) return;
-		const cueDur = activeDanceMeta?.duration ?? Math.max(1.5, Math.min(4, timeline.duration));
-		addDirectorDanceCue({
-			slotId: activeSlot.id,
-			startSec: Number(currentTime.toFixed(2)),
-			durationSec: Number(cueDur.toFixed(2)),
-			motionId: activeSlot.motion,
-			clip: activeSlot.clip || "idle",
-			blendSec: 0.2,
-		});
-	};
+		hasDirectorContent(director);
 
 	return (
 		<section className="timeline-dock" aria-label="Animation timeline">
-			{/* Optional Collapsible Headless Director Summary Drawer (Hidden by Default) */}
-			{director.drawerOpen && activeSlot && (
-				<div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[5px] border border-[var(--line)] bg-[var(--panel-subtle)] px-2.5 py-1.5 text-[11px]">
-					<div className="flex flex-wrap items-center gap-2">
-						<span className="inline-flex items-center gap-1 font-bold uppercase tracking-wider text-[var(--accent)]">
-							<Clapperboard size={12} />
-							Director · Slot #{activeSlot.id}
-						</span>
-
-						<button
-							type="button"
-							onClick={() => setWalkDrawMode(!walkDrawMode)}
-							className={`enikk-mono inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold transition ${
-								activeWalkPts >= 2 || walkDrawMode
-									? "border-[var(--cyan)] bg-[var(--cyan-soft)] text-[var(--cyan)]"
-									: "border-[var(--line)] text-[var(--muted)] hover:text-[var(--text)]"
-							}`}
-						>
-							<Route size={10} />
-							<span>
-								{activeWalkPts >= 2 ? `Path (${activeWalkPts} pts)` : "Draw Walk Path"}
-							</span>
-						</button>
-
-						{activeWalkPts >= 2 && (
-							<button
-								type="button"
-								onClick={() => clearSlotWalkPath(activeSlot.id)}
-								className="enikk-mono rounded border border-[var(--danger)]/50 px-1 py-0.5 text-[9.5px] text-[var(--danger)] hover:bg-[var(--danger-soft)]"
-							>
-								Clear Path
-							</button>
-						)}
-
-						<button
-							type="button"
-							onClick={() => updateBeatSync({ enabled: !beatSync.enabled })}
-							className={`enikk-mono inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold transition ${
-								beatSync.enabled
-									? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]"
-									: "border-[var(--line)] text-[var(--muted)] hover:text-[var(--text)]"
-							}`}
-						>
-							<Activity size={10} />
-							<span>
-								{Math.round(beatSync.sourceBpm ?? beatSync.manualBpm)} BPM
-							</span>
-						</button>
-
-						{cameraRig.pathKeyframes.length > 0 && (
-							<span className="enikk-mono rounded border border-[var(--line)] px-1.5 py-0.5 text-[10px] text-[var(--muted)]">
-								Cam Path: {cameraRig.pathKeyframes.length} angles
-							</span>
-						)}
-					</div>
-
-					{/* Headless Cue Sequencer Strip */}
-					<div className="flex flex-wrap items-center gap-1">
-						{activeSlotCues.map((cue) => {
-							const cueLabel = isCustomDanceId(cue.motionId)
-								? (getBuiltInDanceMeta(cue.motionId)?.name ??
-									userDances.find((d) => d.id === cue.motionId)?.name ??
-									cue.clip)
-								: cue.clip;
-							return (
-								<span
-									key={cue.id}
-									className="enikk-mono inline-flex items-center gap-1 rounded border border-[var(--cyan)]/60 bg-[var(--cyan-soft)] px-1.5 py-0.5 text-[10px] text-[var(--cyan)]"
-								>
-									<span>
-										@{cue.startSec.toFixed(1)}s {cueLabel}
-									</span>
-									<button
-										type="button"
-										onClick={() => removeDirectorDanceCue(cue.id)}
-										aria-label="Remove dance cue"
-										className="hover:text-[var(--danger)]"
-									>
-										<X size={10} />
-									</button>
-								</span>
-							);
-						})}
-
-						<button
-							type="button"
-							onClick={handlePinCue}
-							title="Pin current clip/dance as a Director cue at playhead"
-							className="enikk-btn enikk-btn-sm enikk-btn-cyan !min-h-[22px] !px-1.5 !text-[10px]"
-						>
-							<Plus size={10} />
-							<span>Pin Cue</span>
-						</button>
-
-						{activeSlotCues.length > 0 && (
-							<button
-								type="button"
-								onClick={() => clearDirectorDanceCues(activeSlot.id)}
-								className="enikk-btn enikk-btn-sm enikk-btn-danger !min-h-[22px] !px-1.5 !text-[10px]"
-							>
-								Clear
-							</button>
-						)}
-					</div>
-				</div>
-			)}
 			{/* Top Transport + Readout Row */}
 			<div className="flex flex-wrap items-center justify-between gap-1.5">
 				{/* Left: Playback Transport */}
@@ -513,7 +380,7 @@ export function TimelineDock() {
 						type="button"
 						onClick={() => setDirectorDrawerOpen(!director.drawerOpen)}
 						aria-pressed={director.drawerOpen}
-						title="Toggle collapsible Director summary (paths, cues, BPM)"
+						title="Open multi-track Director timeline (dance cues, camera shots, keyframes & FX)"
 						className={`inline-flex h-7 items-center gap-1 rounded-[4px] border px-2 text-[11px] font-bold transition ${
 							director.drawerOpen
 								? "border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]"
@@ -523,7 +390,7 @@ export function TimelineDock() {
 						}`}
 					>
 						<Clapperboard size={12} />
-						<span className="hidden xl:inline">Director</span>
+						<span>Director</span>
 					</button>
 
 					<button

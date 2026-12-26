@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { DirectorTimeline } from "./components/DirectorTimeline";
 import { ExportModal } from "./components/ExportModal";
 import { FooterBar } from "./components/FooterBar";
 import { GuideModal } from "./components/GuideModal";
@@ -28,6 +29,7 @@ function isEditableElement(target: EventTarget | null): boolean {
 export function App() {
 	const theme = useStudioStore((s) => s.theme);
 	const ui = useStudioStore((s) => s.ui);
+	const directorOpen = useStudioStore((s) => s.director.drawerOpen);
 	const stageBackground = useStudioStore((s) => s.stage.background);
 	const beatSyncEnabled = useStudioStore((s) => s.beatSync.enabled);
 	const beatSyncTrackKey = useStudioStore((s) => s.beatSync.activeTrackKey);
@@ -353,11 +355,13 @@ export function App() {
 						}`}
 					>
 						<Viewport3D />
-						<TimelineDock />
+						{!directorOpen && <TimelineDock />}
 					</div>
 
 					{!ui.widen && ui.rightOpen && <RightInspector />}
 				</main>
+
+				{directorOpen && <DirectorTimeline />}
 
 				<FooterBar />
 

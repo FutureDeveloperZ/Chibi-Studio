@@ -220,6 +220,17 @@ export interface CameraRigSettings {
 	pathKeyframes: CameraPathKeyframe[];
 }
 
+export type KeyframeEase =
+	| "smooth"
+	| "ease"
+	| "linear"
+	| "in"
+	| "out"
+	| "hold"
+	| "back"
+	| "bounce"
+	| "elastic";
+
 export interface DirectorDanceCue {
 	id: string;
 	slotId: number;
@@ -227,13 +238,87 @@ export interface DirectorDanceCue {
 	durationSec: number;
 	motionId: string; // NKAS variantId or "dance:..."
 	clip: string;
+	label?: string;
+	speed?: number; // 0.25..2.5 (default 1)
+	offsetSec?: number; // trim start offset into clip/dance
+	loop?: boolean; // default true
 	blendSec: number;
 }
 
+export interface SlotTransformKeyframe {
+	id: string;
+	t: number; // seconds
+	position: Vec3;
+	rotation: Vec3;
+	scale: Vec3;
+	ease: KeyframeEase;
+}
+
+export interface PropTransformKeyframe {
+	id: string;
+	t: number; // seconds
+	position: Vec3;
+	rotation: Vec3;
+	scale: Vec3;
+	visible: boolean;
+	ease: KeyframeEase;
+}
+
+export interface DirectorCameraKeyframe {
+	id: string;
+	t: number; // seconds
+	label: string;
+	position: Vec3;
+	target: Vec3;
+	fov: number;
+	ease: KeyframeEase;
+}
+
+export interface StageKeyframe {
+	id: string;
+	t: number; // seconds
+	animeAngle: number;
+	exposure: number;
+	fogDensity: number;
+	ease: KeyframeEase;
+}
+
+export interface StageFxKeyframe {
+	id: string;
+	t: number; // seconds
+	spotlights: boolean;
+	lasers: boolean;
+	equalizer: boolean;
+	beatRings: boolean;
+	ledFloor: boolean;
+	discoBall: boolean;
+	particles: StageParticleMode;
+	intensity: number; // 10..100
+	ease: KeyframeEase;
+}
+
+export interface TimelineMarker {
+	id: string;
+	t: number; // seconds
+	label: string;
+	color?: string;
+}
+
 export interface DirectorState {
-	/** Hidden by default — optional collapsible cue summary drawer on TimelineDock */
+	/** Hidden by default — clicking Director opens the multi-track NLE timeline */
 	drawerOpen: boolean;
+	/** Optional fixed timeline length in seconds (null = auto-fit from active clips/cues/keyframes) */
+	durationSec: number | null;
+	autoKeyframe: boolean;
+	snap: boolean;
+	cameraTrackEnabled: boolean;
 	danceCues: DirectorDanceCue[];
+	slotKeyframes: Record<number, SlotTransformKeyframe[]>;
+	propKeyframes: Record<string, PropTransformKeyframe[]>;
+	cameraKeyframes: DirectorCameraKeyframe[];
+	stageKeyframes: StageKeyframe[];
+	fxKeyframes: StageFxKeyframe[];
+	markers: TimelineMarker[];
 }
 
 export interface PartSwapConfig {
@@ -453,6 +538,7 @@ export interface SceneExportJson {
 	props: Omit<MountedProp, "status" | "error">[];
 	stage: StageSettings;
 	timeline: Pick<TimelineState, "time" | "trimStart" | "trimEnd" | "speed" | "loop" | "chainSequence">;
+	director?: DirectorState;
 }
 
 export interface LocalModelEntry {

@@ -10,6 +10,7 @@ import type {
 	CaptureFrameCallbacks,
 	CustomDanceEntry,
 	CustomStage3DEntry,
+	DirectorCameraKeyframe,
 	DirectorDanceCue,
 	DirectorState,
 	ExportSettings,
@@ -22,6 +23,7 @@ import type {
 	NkasChibiVariant,
 	PartSwapConfig,
 	PoseExportJson,
+	PropTransformKeyframe,
 	RegionSource,
 	RightTab,
 	RigSettings,
@@ -29,10 +31,14 @@ import type {
 	SiteTheme,
 	Slot,
 	SlotRuntime,
+	SlotTransformKeyframe,
 	SquadGroup,
 	Stage3DSettings,
+	StageFxKeyframe,
 	StageFxSettings,
+	StageKeyframe,
 	StageSettings,
+	TimelineMarker,
 	TimelineState,
 	Transform3D,
 	Vec3,
@@ -131,6 +137,23 @@ export function createDefaultStageFx(): StageFxSettings {
 		particles: "off",
 		intensity: 75,
 		beatReactive: true,
+	};
+}
+
+export function createDefaultDirector(): DirectorState {
+	return {
+		drawerOpen: false,
+		durationSec: null,
+		autoKeyframe: false,
+		snap: true,
+		cameraTrackEnabled: true,
+		danceCues: [],
+		slotKeyframes: {},
+		propKeyframes: {},
+		cameraKeyframes: [],
+		stageKeyframes: [],
+		fxKeyframes: [],
+		markers: [],
 	};
 }
 
@@ -402,9 +425,32 @@ export interface StudioStore {
 	removeCameraKeyframe: (id: string) => void;
 	clearCameraKeyframes: () => void;
 	setDirectorDrawerOpen: (open: boolean) => void;
-	addDirectorDanceCue: (cue: Omit<DirectorDanceCue, "id">) => void;
+	updateDirector: (patch: Partial<DirectorState>) => void;
+	addDirectorDanceCue: (cue: Omit<DirectorDanceCue, "id">) => string;
+	updateDirectorDanceCue: (id: string, patch: Partial<Omit<DirectorDanceCue, "id">>) => void;
+	splitDirectorDanceCue: (id: string, atSec: number) => void;
+	duplicateDirectorDanceCue: (id: string) => void;
 	removeDirectorDanceCue: (id: string) => void;
 	clearDirectorDanceCues: (slotId?: number) => void;
+	upsertSlotKeyframe: (slotId: number, kf: Omit<SlotTransformKeyframe, "id">) => void;
+	updateSlotKeyframe: (slotId: number, id: string, patch: Partial<Omit<SlotTransformKeyframe, "id">>) => void;
+	removeSlotKeyframe: (slotId: number, id: string) => void;
+	upsertPropKeyframe: (propId: string, kf: Omit<PropTransformKeyframe, "id">) => void;
+	updatePropKeyframe: (propId: string, id: string, patch: Partial<Omit<PropTransformKeyframe, "id">>) => void;
+	removePropKeyframe: (propId: string, id: string) => void;
+	upsertDirectorCameraKeyframe: (kf: Omit<DirectorCameraKeyframe, "id">) => void;
+	updateDirectorCameraKeyframe: (id: string, patch: Partial<Omit<DirectorCameraKeyframe, "id">>) => void;
+	removeDirectorCameraKeyframe: (id: string) => void;
+	upsertStageKeyframe: (kf: Omit<StageKeyframe, "id">) => void;
+	updateStageKeyframe: (id: string, patch: Partial<Omit<StageKeyframe, "id">>) => void;
+	removeStageKeyframe: (id: string) => void;
+	upsertFxKeyframe: (kf: Omit<StageFxKeyframe, "id">) => void;
+	updateFxKeyframe: (id: string, patch: Partial<Omit<StageFxKeyframe, "id">>) => void;
+	removeFxKeyframe: (id: string) => void;
+	addTimelineMarker: (marker: Omit<TimelineMarker, "id">) => void;
+	updateTimelineMarker: (id: string, patch: Partial<Omit<TimelineMarker, "id">>) => void;
+	removeTimelineMarker: (id: string) => void;
+	clearAllDirectorTracks: () => void;
 
 	// Actions — Stage, Camera, Timeline, Export
 	updateStage: (patch: Partial<StageSettings>) => void;
@@ -452,10 +498,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 		activeTrackKey: null,
 	},
 	userStages: [],
-	director: {
-		drawerOpen: false,
-		danceCues: [],
-	},
+	director: createDefaultDirector(),
 
 	ui: {
 		left: "characters",
@@ -831,9 +874,39 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 		})),
 
 	setSlotTransform: (id, patch) =>
-		set((s) => ({
-			slots: s.slots.map((slot) => (slot.id === id ? { ...slot, ...patch } : slot)),
-		})),
+		set((s) => {
+			let updatedSlot: Slot | undefined;
+			const nextSlots = s.slots.map((slot) => {
+				if (slot.id !== id) return slot;
+				updatedSlot = { ...slot, ...patch };
+				return updatedSlot;
+			});
+			if (!s.director.autoKeyframe || !updatedSlot) {
+				return { slots: nextSlots };
+			}
+			const t = Math.round(s.timeline.time * 30) / 30;
+			const existing = s.director.slotKeyframes[id] ?? [];
+			const hitIdx = existing.findIndex((k) => Math.abs(k.t - t) < 1 / 60);
+			const nextKf: SlotTransformKeyframe = {
+				id: hitIdx >= 0 ? existing[hitIdx].id : `skf-${crypto.randomUUID().slice(0, 8)}`,
+				t,
+				position: [...updatedSlot.position],
+				rotation: [...updatedSlot.rotation],
+				scale: [...updatedSlot.scale],
+				ease: hitIdx >= 0 ? existing[hitIdx].ease : "smooth",
+			};
+			const nextList =
+				hitIdx >= 0
+					? existing.map((k, idx) => (idx === hitIdx ? nextKf : k))
+					: [...existing, nextKf].sort((a, b) => a.t - b.t);
+			return {
+				slots: nextSlots,
+				director: {
+					...s.director,
+					slotKeyframes: { ...s.director.slotKeyframes, [id]: nextList },
+				},
+			};
+		}),
 
 	setSlotEmbedded: (id, role, visible) =>
 		set((s) => ({
@@ -1023,11 +1096,40 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 		})),
 
 	updatePropTransform: (id, patch) =>
-		set((s) => ({
-			props: s.props.map((p) =>
-				p.id === id ? { ...p, transform: { ...p.transform, ...patch } } : p,
-			),
-		})),
+		set((s) => {
+			let updatedProp: MountedProp | undefined;
+			const nextProps = s.props.map((p) => {
+				if (p.id !== id) return p;
+				updatedProp = { ...p, transform: { ...p.transform, ...patch } };
+				return updatedProp;
+			});
+			if (!s.director.autoKeyframe || !updatedProp) {
+				return { props: nextProps };
+			}
+			const t = Math.round(s.timeline.time * 30) / 30;
+			const existing = s.director.propKeyframes[id] ?? [];
+			const hitIdx = existing.findIndex((k) => Math.abs(k.t - t) < 1 / 60);
+			const nextKf: PropTransformKeyframe = {
+				id: hitIdx >= 0 ? existing[hitIdx].id : `pkf-${crypto.randomUUID().slice(0, 8)}`,
+				t,
+				position: [...updatedProp.transform.position],
+				rotation: [...updatedProp.transform.rotation],
+				scale: [...updatedProp.transform.scale],
+				visible: updatedProp.visible,
+				ease: hitIdx >= 0 ? existing[hitIdx].ease : "smooth",
+			};
+			const nextList =
+				hitIdx >= 0
+					? existing.map((k, idx) => (idx === hitIdx ? nextKf : k))
+					: [...existing, nextKf].sort((a, b) => a.t - b.t);
+			return {
+				props: nextProps,
+				director: {
+					...s.director,
+					propKeyframes: { ...s.director.propKeyframes, [id]: nextList },
+				},
+			};
+		}),
 
 	removeProp: (id) =>
 		set((s) => ({
@@ -1171,18 +1273,91 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 		})),
 
 	setDirectorDrawerOpen: (drawerOpen) =>
-		set((s) => ({ director: { ...s.director, drawerOpen } })),
+		set((s) => ({
+			director: {
+				...s.director,
+				drawerOpen,
+				durationSec:
+					drawerOpen && s.director.durationSec === null && s.timeline.duration < 8
+						? 20
+						: s.director.durationSec,
+			},
+		})),
 
-	addDirectorDanceCue: (cue) =>
+	updateDirector: (patch) =>
+		set((s) => ({ director: { ...s.director, ...patch } })),
+
+	addDirectorDanceCue: (cue) => {
+		const id = `cue-${crypto.randomUUID().slice(0, 8)}`;
 		set((s) => {
-			const next: DirectorDanceCue = {
-				...cue,
-				id: `cue-${crypto.randomUUID().slice(0, 8)}`,
-			};
+			const next: DirectorDanceCue = { ...cue, id };
 			return {
 				director: {
 					...s.director,
 					danceCues: [...s.director.danceCues, next].sort((a, b) => a.startSec - b.startSec),
+				},
+			};
+		});
+		return id;
+	},
+
+	updateDirectorDanceCue: (id, patch) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				danceCues: s.director.danceCues
+					.map((c) => (c.id === id ? { ...c, ...patch } : c))
+					.sort((a, b) => a.startSec - b.startSec),
+			},
+		})),
+
+	splitDirectorDanceCue: (id, atSec) =>
+		set((s) => {
+			const target = s.director.danceCues.find((c) => c.id === id);
+			if (!target) return {};
+			const minPiece = 0.15;
+			if (
+				atSec <= target.startSec + minPiece ||
+				atSec >= target.startSec + target.durationSec - minPiece
+			) {
+				return {};
+			}
+			const leftDur = Number((atSec - target.startSec).toFixed(3));
+			const rightDur = Number((target.durationSec - leftDur).toFixed(3));
+			const speed = target.speed ?? 1;
+			const leftCue: DirectorDanceCue = { ...target, durationSec: leftDur };
+			const rightCue: DirectorDanceCue = {
+				...target,
+				id: `cue-${crypto.randomUUID().slice(0, 8)}`,
+				startSec: Number(atSec.toFixed(3)),
+				durationSec: rightDur,
+				offsetSec: Number(((target.offsetSec ?? 0) + leftDur * speed).toFixed(3)),
+			};
+			return {
+				director: {
+					...s.director,
+					danceCues: [
+						...s.director.danceCues.filter((c) => c.id !== id),
+						leftCue,
+						rightCue,
+					].sort((a, b) => a.startSec - b.startSec),
+				},
+			};
+		}),
+
+	duplicateDirectorDanceCue: (id) =>
+		set((s) => {
+			const target = s.director.danceCues.find((c) => c.id === id);
+			if (!target) return {};
+			const copy: DirectorDanceCue = {
+				...target,
+				id: `cue-${crypto.randomUUID().slice(0, 8)}`,
+				startSec: Number((target.startSec + target.durationSec).toFixed(3)),
+			};
+			return {
+				director: {
+					...s.director,
+					danceCues: [...s.director.danceCues, copy].sort((a, b) => a.startSec - b.startSec),
 				},
 			};
 		}),
@@ -1203,6 +1378,242 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 					slotId === undefined
 						? []
 						: s.director.danceCues.filter((c) => c.slotId !== slotId),
+			},
+		})),
+
+	upsertSlotKeyframe: (slotId, kf) =>
+		set((s) => {
+			const existing = s.director.slotKeyframes[slotId] ?? [];
+			const hitIdx = existing.findIndex((k) => Math.abs(k.t - kf.t) < 1 / 60);
+			const nextKf: SlotTransformKeyframe = {
+				...kf,
+				id: hitIdx >= 0 ? existing[hitIdx].id : `skf-${crypto.randomUUID().slice(0, 8)}`,
+			};
+			const nextList =
+				hitIdx >= 0
+					? existing.map((k, idx) => (idx === hitIdx ? nextKf : k))
+					: [...existing, nextKf].sort((a, b) => a.t - b.t);
+			return {
+				director: {
+					...s.director,
+					slotKeyframes: { ...s.director.slotKeyframes, [slotId]: nextList },
+				},
+			};
+		}),
+
+	updateSlotKeyframe: (slotId, id, patch) =>
+		set((s) => {
+			const existing = s.director.slotKeyframes[slotId] ?? [];
+			const nextList = existing
+				.map((k) => (k.id === id ? { ...k, ...patch } : k))
+				.sort((a, b) => a.t - b.t);
+			return {
+				director: {
+					...s.director,
+					slotKeyframes: { ...s.director.slotKeyframes, [slotId]: nextList },
+				},
+			};
+		}),
+
+	removeSlotKeyframe: (slotId, id) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				slotKeyframes: {
+					...s.director.slotKeyframes,
+					[slotId]: (s.director.slotKeyframes[slotId] ?? []).filter((k) => k.id !== id),
+				},
+			},
+		})),
+
+	upsertPropKeyframe: (propId, kf) =>
+		set((s) => {
+			const existing = s.director.propKeyframes[propId] ?? [];
+			const hitIdx = existing.findIndex((k) => Math.abs(k.t - kf.t) < 1 / 60);
+			const nextKf: PropTransformKeyframe = {
+				...kf,
+				id: hitIdx >= 0 ? existing[hitIdx].id : `pkf-${crypto.randomUUID().slice(0, 8)}`,
+			};
+			const nextList =
+				hitIdx >= 0
+					? existing.map((k, idx) => (idx === hitIdx ? nextKf : k))
+					: [...existing, nextKf].sort((a, b) => a.t - b.t);
+			return {
+				director: {
+					...s.director,
+					propKeyframes: { ...s.director.propKeyframes, [propId]: nextList },
+				},
+			};
+		}),
+
+	updatePropKeyframe: (propId, id, patch) =>
+		set((s) => {
+			const existing = s.director.propKeyframes[propId] ?? [];
+			const nextList = existing
+				.map((k) => (k.id === id ? { ...k, ...patch } : k))
+				.sort((a, b) => a.t - b.t);
+			return {
+				director: {
+					...s.director,
+					propKeyframes: { ...s.director.propKeyframes, [propId]: nextList },
+				},
+			};
+		}),
+
+	removePropKeyframe: (propId, id) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				propKeyframes: {
+					...s.director.propKeyframes,
+					[propId]: (s.director.propKeyframes[propId] ?? []).filter((k) => k.id !== id),
+				},
+			},
+		})),
+
+	upsertDirectorCameraKeyframe: (kf) =>
+		set((s) => {
+			const existing = s.director.cameraKeyframes;
+			const hitIdx = existing.findIndex((k) => Math.abs(k.t - kf.t) < 1 / 60);
+			const nextKf: DirectorCameraKeyframe = {
+				...kf,
+				id: hitIdx >= 0 ? existing[hitIdx].id : `dcam-${crypto.randomUUID().slice(0, 8)}`,
+			};
+			const nextList =
+				hitIdx >= 0
+					? existing.map((k, idx) => (idx === hitIdx ? nextKf : k))
+					: [...existing, nextKf].sort((a, b) => a.t - b.t);
+			return {
+				director: {
+					...s.director,
+					cameraTrackEnabled: true,
+					cameraKeyframes: nextList,
+				},
+			};
+		}),
+
+	updateDirectorCameraKeyframe: (id, patch) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				cameraKeyframes: s.director.cameraKeyframes
+					.map((k) => (k.id === id ? { ...k, ...patch } : k))
+					.sort((a, b) => a.t - b.t),
+			},
+		})),
+
+	removeDirectorCameraKeyframe: (id) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				cameraKeyframes: s.director.cameraKeyframes.filter((k) => k.id !== id),
+			},
+		})),
+
+	upsertStageKeyframe: (kf) =>
+		set((s) => {
+			const existing = s.director.stageKeyframes;
+			const hitIdx = existing.findIndex((k) => Math.abs(k.t - kf.t) < 1 / 60);
+			const nextKf: StageKeyframe = {
+				...kf,
+				id: hitIdx >= 0 ? existing[hitIdx].id : `stgkf-${crypto.randomUUID().slice(0, 8)}`,
+			};
+			const nextList =
+				hitIdx >= 0
+					? existing.map((k, idx) => (idx === hitIdx ? nextKf : k))
+					: [...existing, nextKf].sort((a, b) => a.t - b.t);
+			return {
+				director: { ...s.director, stageKeyframes: nextList },
+			};
+		}),
+
+	updateStageKeyframe: (id, patch) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				stageKeyframes: s.director.stageKeyframes
+					.map((k) => (k.id === id ? { ...k, ...patch } : k))
+					.sort((a, b) => a.t - b.t),
+			},
+		})),
+
+	removeStageKeyframe: (id) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				stageKeyframes: s.director.stageKeyframes.filter((k) => k.id !== id),
+			},
+		})),
+
+	upsertFxKeyframe: (kf) =>
+		set((s) => {
+			const existing = s.director.fxKeyframes;
+			const hitIdx = existing.findIndex((k) => Math.abs(k.t - kf.t) < 1 / 60);
+			const nextKf: StageFxKeyframe = {
+				...kf,
+				id: hitIdx >= 0 ? existing[hitIdx].id : `fxkf-${crypto.randomUUID().slice(0, 8)}`,
+			};
+			const nextList =
+				hitIdx >= 0
+					? existing.map((k, idx) => (idx === hitIdx ? nextKf : k))
+					: [...existing, nextKf].sort((a, b) => a.t - b.t);
+			return {
+				director: { ...s.director, fxKeyframes: nextList },
+			};
+		}),
+
+	updateFxKeyframe: (id, patch) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				fxKeyframes: s.director.fxKeyframes
+					.map((k) => (k.id === id ? { ...k, ...patch } : k))
+					.sort((a, b) => a.t - b.t),
+			},
+		})),
+
+	removeFxKeyframe: (id) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				fxKeyframes: s.director.fxKeyframes.filter((k) => k.id !== id),
+			},
+		})),
+
+	addTimelineMarker: (marker) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				markers: [
+					...s.director.markers,
+					{ ...marker, id: `mrk-${crypto.randomUUID().slice(0, 8)}` },
+				].sort((a, b) => a.t - b.t),
+			},
+		})),
+
+	updateTimelineMarker: (id, patch) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				markers: s.director.markers
+					.map((m) => (m.id === id ? { ...m, ...patch } : m))
+					.sort((a, b) => a.t - b.t),
+			},
+		})),
+
+	removeTimelineMarker: (id) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				markers: s.director.markers.filter((m) => m.id !== id),
+			},
+		})),
+
+	clearAllDirectorTracks: () =>
+		set((s) => ({
+			director: {
+				...createDefaultDirector(),
+				drawerOpen: s.director.drawerOpen,
 			},
 		})),
 
@@ -1289,7 +1700,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 	},
 
 	exportSceneJson: () => {
-		const { slots, props, stage, timeline } = get();
+		const { slots, props, stage, timeline, director } = get();
 		return {
 			schema: "enikk-chibi-scene/v1",
 			exportedAt: new Date().toISOString(),
@@ -1304,6 +1715,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 				loop: timeline.loop,
 				chainSequence: timeline.chainSequence,
 			},
+			director: structuredClone(director),
 		};
 	},
 
@@ -1337,6 +1749,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 				...scene.timeline,
 				seekRevision: s.timeline.seekRevision + 1,
 			},
+			director: scene.director
+				? { ...createDefaultDirector(), ...scene.director }
+				: createDefaultDirector(),
 		}));
 	},
 }));
