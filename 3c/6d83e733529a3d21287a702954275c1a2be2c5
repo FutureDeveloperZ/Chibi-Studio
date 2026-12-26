@@ -1,0 +1,20 @@
+src/components/ActorPicker.tsx
+  h_0d2b7dea709e7c 33,434-436,443-448,455,462-468,471-472,479,494,496,499,503-526,528,530-531,537,539-540,546-548,774-776,790-791,795,804-807,816,820-821,828,830-856,858-888,1084-1085,1089-1090,1093,1133,1150
+src/components/ClipPicker.tsx
+  h_0d2b7dea709e7c 5,47,151,159-166,175
+src/components/PairBar.tsx
+  h_0d2b7dea709e7c 1,36-40,48-56,58,60-65,67,69-70,74-76,83-84,86-87,90-97,102-104,109-111,113,115-116,119-127,129-130,136,141-144,149,152-154,156-169
+src/styles/enikk-studio.css
+  h_0d2b7dea709e7c 435
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3c6d83e733529a3d21287a702954275c1a2be2c5",
+  "prompts": {},
+  "humans": {
+    "h_0d2b7dea709e7c": {
+      "author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    }
+  }
+}
