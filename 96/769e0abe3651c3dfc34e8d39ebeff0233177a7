@@ -1,0 +1,22 @@
+src/components/AdjustInspector.tsx
+  h_0d2b7dea709e7c 46,235-237
+src/components/ModelParts.tsx
+  h_0d2b7dea709e7c 107-114,155-156,283
+src/engine/SdpAnimator.ts
+  h_0d2b7dea709e7c 1011-1017
+src/engine/primaryRig.ts
+  h_0d2b7dea709e7c 24-29,184-190,193-198,212-231,234-270,274-276,280,282-285,298-299
+src/types/studio.ts
+  h_0d2b7dea709e7c 378-379
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "96769e0abe3651c3dfc34e8d39ebeff0233177a7",
+  "prompts": {},
+  "humans": {
+    "h_0d2b7dea709e7c": {
+      "author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    }
+  }
+}
