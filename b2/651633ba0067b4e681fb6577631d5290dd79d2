@@ -1,0 +1,52 @@
+src/engine/SdpAnimator.ts
+  s_00ab21d1324c04::t_06a4621b187fd7 559
+  s_00ab21d1324c04::t_a3f9e447312560 1,6,158,255-256,302,322-324,400-407,547,560-561
+src/components/PairBar.tsx
+  s_00ab21d1324c04::t_06a4621b187fd7 1,173
+  s_00ab21d1324c04::t_442d0c8faf8ae4 174
+src/components/MotionBrowser.tsx
+  s_00ab21d1324c04::t_50c25c9506aa82 86,88,188-190,197-200,202,269,290,299-300,305-310,324-325,331,334-337,339,345-352,354-357,378-379,398-399,408,479,481,492,584,678,705,717-733
+  s_00ab21d1324c04::t_86ababdb288253 85
+src/engine/primaryRig.ts
+  s_00ab21d1324c04::t_a3f9e447312560 1-33
+  s_00ab21d1324c04::t_565de2f689b87a 34-36
+src/components/PropLibrary.tsx
+  s_00ab21d1324c04::t_06a4621b187fd7 1,57,160,162,231
+  s_00ab21d1324c04::t_751dcdaa07e86a 250,411
+src/services/sdpLoader.ts
+  s_00ab21d1324c04::t_a3f9e447312560 1,86-92,558-560
+src/engine/DanceRetargeter.ts
+  s_00ab21d1324c04::t_a3f9e447312560 1
+src/components/ModelParts.tsx
+  s_00ab21d1324c04::t_06a4621b187fd7 1-57
+  s_00ab21d1324c04::t_1c5547de91f704 58-60
+src/components/LeftDrawer.tsx
+  s_00ab21d1324c04::t_50c25c9506aa82 38,111
+src/store/useStudioStore.ts
+  s_00ab21d1324c04::t_06a4621b187fd7 392,837,915,917-925
+tests/primaryRig.test.ts
+  s_00ab21d1324c04::t_c0788e00064105 56
+  s_00ab21d1324c04::t_a37a452dc9752c 1-55,57-65,76,79,89
+  s_00ab21d1324c04::t_20bf6f39d55132 66-68,73-75
+  s_00ab21d1324c04::t_090f8deeee3b0d 77-78
+  s_00ab21d1324c04::t_401bea21d46770 80-82,86-88
+  s_00ab21d1324c04::t_f66c4b38c74743 90-92
+src/engine/SkeletonOverlay.ts
+  s_00ab21d1324c04::t_cd06421164404a 21,99-115,119-122,143-146,176-177,213,236-237
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b2651633ba0067b4e681fb6577631d5290dd79d2",
+  "prompts": {},
+  "sessions": {
+    "s_00ab21d1324c04": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2b56e-a675-7232-864f-c3cceb93321a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    }
+  }
+}
