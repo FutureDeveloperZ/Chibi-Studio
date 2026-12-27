@@ -21,6 +21,12 @@ const KNOWN_PART_LABELS: Record<string, Record<string, string>> = {
 		"bone:root_parfait": "Parfait",
 	},
 	c511_03: { "bone:P_acc_01": "Commander Plushie" },
+	c521_01: {
+		"bone:B_cake_01": "Cake",
+		"bone:B_cake_08": "Cake Slice",
+		"bone:D_ghost_01": "Ghost",
+		"bone:B_bag_02": "Bag",
+	},
 };
 
 export function friendlyPartLabel(actor: string, role: string): string {
@@ -175,23 +181,25 @@ export function listCompanionRigs(instance: ParsedChibiInstance): CompanionRigIn
 	return companions;
 }
 
-const STOWED_REF_CLIPS = ["talk_idle", "run", "walk", "aim_idle", "cover_idle", "idle"] as const;
+const STOWED_REF_CLIPS = ["run", "cover_idle", "aim_idle", "talk_idle", "walk", "idle"] as const;
+
+const DETACHED_PROP_RE =
+	/(?:^|[/_-\s])(ghost|pet|drone|fairy|spirit|plush|doll|cake|food|tray|cup|mug|tea|parfait|spoon|fork|knife|plate|bowl|umbrella|parasol|book|phone|mic|balloon|flower|bouquet|fish|lantern|broom|staff|wand|bag|suitcase|chair|table|sofa|pillow|ball|toy|guitar|violin|drum|flag|sign|board)(?:[/_-\s\d]|$)/i;
+
+const GARMENT_OR_HAIR_RE =
+	/(?:hair|bang|pony|braid|skirt|dress|cloth|coat|cape|cloak|jacket|ribbon|bow|tie|scarf|belt|apron|sleeve|wing|tail|ear|chest|bust|frill|lace|hat|beret|cap|collar|veil|glass|glasses)/i;
 
 /**
- * Detects non-humanoid embedded prop bones inside the character's `skin` mesh
- * (e.g., Cinderella's `P_acc_01` Commander plushie, `Bone_spoon`, `root_parfait`)
- * whose GLB bind pose floats out at full scale (`>= 0.5`) but which the character's
- * standard hands-free clips stow away by shrinking scale to `<= 0.25`.
+ * Detects non-humanoid embedded prop bones inside the character's `skin` mesh:
+ * 1. Stowed prop bones (e.g., Cinderella's `P_acc_01` plushie, Crust's `B_cake_01`/`B_cake_08`,
+ *    `Bone_spoon`, `root_parfait`) that native hands-free clips shrink to scale `<= 0.25`.
+ *    These auto-hide (`autoStow: true`) during custom dances & cross-character motions.
+ * 2. Detached/floating prop bones (e.g., Crust's `D_ghost_01`, `B_bag_02`) that stay
+ *    visible by default (`autoStow: false`) but can be hidden cleanly in Model Extras.
  */
 export function detectStowedPropBones(instance: ParsedChibiInstance): StowedPropInfo[] {
 	const pack = instance.pack;
 	if (!pack) return [];
-
-	const refClipName = STOWED_REF_CLIPS.find((name) => Boolean(pack.hdr.clips[name]));
-	if (!refClipName) return [];
-
-	const clipData = getClipFloatData(pack, refClipName);
-	if (!clipData) return [];
 
 	const restScaleByPath = new Map<string, number>();
 	for (const r of instance.restPoses) {
@@ -201,51 +209,80 @@ export function detectStowedPropBones(instance: ParsedChibiInstance): StowedProp
 		);
 	}
 
-	const posByBoneIdx = new Map<number, [number, number, number]>();
-	const candidates: { bonePath: string; boneIdx: number }[] = [];
+	const found = new Map<
+		string,
+		{ bonePath: string; autoStow: boolean; stowedPos?: [number, number, number] }
+	>();
 
-	for (const [bi, prop, cst, off] of clipData.entry.channels) {
-		if (prop === 0) {
-			posByBoneIdx.set(bi, [
-				-clipData.data[off],
-				clipData.data[off + 1],
-				clipData.data[off + 2],
-			]);
-			continue;
+	// 1. Scan all hands-free reference clips for bones shrunk to scale <= 0.25
+	for (const refClipName of STOWED_REF_CLIPS) {
+		if (!pack.hdr.clips[refClipName]) continue;
+		const clipData = getClipFloatData(pack, refClipName);
+		if (!clipData) continue;
+
+		const posByBoneIdx = new Map<number, [number, number, number]>();
+		for (const [bi, prop, _cst, off] of clipData.entry.channels) {
+			if (prop === 0) {
+				posByBoneIdx.set(bi, [
+					-clipData.data[off],
+					clipData.data[off + 1],
+					clipData.data[off + 2],
+				]);
+			}
 		}
-		if (prop !== 2) continue;
 
-		const bonePath = pack.hdr.bones[bi];
-		if (!bonePath || !instance.boneMap[bonePath]) continue;
-		const leaf = bonePath.split("/").at(-1) ?? "";
-		if (!leaf || /nub$/i.test(leaf)) continue;
-		if (isCoreBipedBone(bonePath) || isFaceBone(bonePath)) continue;
+		for (const [bi, prop, cst, off] of clipData.entry.channels) {
+			if (prop !== 2) continue;
 
-		const restMag = restScaleByPath.get(bonePath) ?? 1;
-		if (restMag < 0.5) continue;
+			const bonePath = pack.hdr.bones[bi];
+			if (!bonePath || found.has(bonePath) || !instance.boneMap[bonePath]) continue;
+			const leaf = bonePath.split("/").at(-1) ?? "";
+			if (!leaf || /nub$/i.test(leaf)) continue;
+			if (isCoreBipedBone(bonePath) || isFaceBone(bonePath)) continue;
 
-		// Verify the bone stays stowed (scale <= 0.25) across the reference clip
-		const sampleCount = cst ? 1 : clipData.entry.frames;
-		let maxScale = 0;
-		for (let f = 0; f < sampleCount; f++) {
-			const idx = off + f * 3;
-			const mag = Math.max(
-				Math.abs(clipData.data[idx]),
-				Math.abs(clipData.data[idx + 1]),
-				Math.abs(clipData.data[idx + 2]),
-			);
-			if (mag > maxScale) maxScale = mag;
-			if (maxScale > 0.25) break;
-		}
-		if (maxScale <= 0.25) {
-			candidates.push({ bonePath, boneIdx: bi });
+			const restMag = restScaleByPath.get(bonePath) ?? 1;
+			if (restMag < 0.5) continue;
+
+			const sampleCount = cst ? 1 : clipData.entry.frames;
+			let maxScale = 0;
+			for (let f = 0; f < sampleCount; f++) {
+				const idx = off + f * 3;
+				const mag = Math.max(
+					Math.abs(clipData.data[idx]),
+					Math.abs(clipData.data[idx + 1]),
+					Math.abs(clipData.data[idx + 2]),
+				);
+				if (mag > maxScale) maxScale = mag;
+				if (maxScale > 0.25) break;
+			}
+			if (maxScale <= 0.25) {
+				found.set(bonePath, {
+					bonePath,
+					autoStow: true,
+					stowedPos: posByBoneIdx.get(bi),
+				});
+			}
 		}
 	}
 
-	if (candidates.length === 0) return [];
+	// 2. Also surface clearly named embedded prop/pet bones (e.g. Crust's floating Ghost)
+	for (const bonePath of pack.hdr.bones) {
+		if (found.has(bonePath) || !instance.boneMap[bonePath]) continue;
+		const leaf = bonePath.split("/").at(-1) ?? "";
+		if (!leaf || /nub$/i.test(leaf)) continue;
+		if (isCoreBipedBone(bonePath) || isFaceBone(bonePath)) continue;
+		if (GARMENT_OR_HAIR_RE.test(leaf)) continue;
+		if (DETACHED_PROP_RE.test(leaf)) {
+			found.set(bonePath, { bonePath, autoStow: false });
+		}
+	}
 
-	// Keep only top-most stowed bones (skip descendants of an already stowed parent)
-	candidates.sort((a, b) => a.bonePath.length - b.bonePath.length);
+	if (found.size === 0) return [];
+
+	// Keep only top-most prop roots (skip descendants of an already tracked prop bone)
+	const candidates = Array.from(found.values()).sort(
+		(a, b) => a.bonePath.length - b.bonePath.length,
+	);
 	const accepted: StowedPropInfo[] = [];
 	const acceptedPaths: string[] = [];
 
@@ -258,7 +295,8 @@ export function detectStowedPropBones(instance: ParsedChibiInstance): StowedProp
 			key,
 			bonePath: cand.bonePath,
 			label: friendlyPartLabel(instance.variantId, key),
-			stowedPos: posByBoneIdx.get(cand.boneIdx),
+			stowedPos: cand.stowedPos,
+			autoStow: cand.autoStow,
 		});
 	}
 

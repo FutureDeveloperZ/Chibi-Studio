@@ -1008,10 +1008,13 @@ export class SdpAnimator {
 			const node = this.instance.boneMap[sp.bonePath];
 			if (!node) continue;
 			const override = slot.embedded?.[sp.key];
-			// In Auto (undefined): stow during dances/cross-motions so embedded props
-			// (e.g. Cinderella's Commander plushie, spoon, parfait) never float in rest pose.
-			// In Hide (false): always stow, even during native idle.
-			if (override === false || (override === undefined && isCrossOrDance)) {
+			// In Auto (undefined): auto-stow props that native hands-free clips shrink away
+			// (e.g. Cinderella's Commander plushie, Crust's cakes, spoon, parfait) during dances/cross-motions.
+			// In Hide (false): always hide, including detached embedded pets/props like Crust's ghost.
+			const shouldHide =
+				override === false ||
+				(override === undefined && isCrossOrDance && sp.autoStow !== false);
+			if (shouldHide) {
 				node.scale.set(0.0001, 0.0001, 0.0001);
 				if (sp.stowedPos) {
 					node.position.set(sp.stowedPos[0], sp.stowedPos[1], sp.stowedPos[2]);

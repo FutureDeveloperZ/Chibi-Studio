@@ -104,8 +104,14 @@ export function DanceRigTargetBar({
 	);
 }
 
-export function ModelParts({ slot }: { slot: Slot }) {
-	const [open, setOpen] = useState(false);
+export function ModelParts({
+	slot,
+	defaultOpen = false,
+}: {
+	slot: Slot;
+	defaultOpen?: boolean;
+}) {
+	const [open, setOpen] = useState(defaultOpen);
 	const parts = useStudioStore((s) => s.variantMap[slot.actor]?.parts);
 	const companionRigs = useStudioStore((s) => s.runtime[slot.id]?.companionRigs ?? []);
 	const stowedProps = useStudioStore((s) => s.runtime[slot.id]?.stowedProps ?? []);
@@ -146,8 +152,8 @@ export function ModelParts({ slot }: { slot: Slot }) {
 	const companionTag = companionRigs[0]?.label;
 
 	return (
-		<div className="overflow-hidden rounded-[8px] border border-[var(--line)] bg-[var(--panel-subtle)]">
-			<div className="flex items-center gap-1.5 px-2 py-1">
+		<section className="enikk-card overflow-hidden">
+			<div className="flex items-center gap-1.5 px-2.5 py-2">
 				<button
 					type="button"
 					aria-expanded={open}
@@ -274,6 +280,6 @@ export function ModelParts({ slot }: { slot: Slot }) {
 					)}
 				</div>
 			)}
-		</div>
+		</section>
 	);
 }

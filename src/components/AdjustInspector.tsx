@@ -43,6 +43,7 @@ import type {
 } from "../types/studio";
 import { AxisSliders } from "./AxisSliders";
 import { CastPanel } from "./CastPanel";
+import { ModelParts } from "./ModelParts";
 
 const REGION_LABELS: Record<BodyRegion, string> = {
 	head: "Head",
@@ -230,6 +231,9 @@ export function AdjustInspector() {
 		<div className="flex flex-col gap-3">
 			{/* Stage Cast Strip & Active Slot Summary */}
 			<CastPanel />
+
+			{/* Model Extras & Companion Dance Rig */}
+			<ModelParts key={activeSlot.actor} slot={activeSlot} defaultOpen />
 
 			{/* Core Rig Toggles */}
 			<section className="enikk-card p-2.5 flex flex-col gap-2.5">

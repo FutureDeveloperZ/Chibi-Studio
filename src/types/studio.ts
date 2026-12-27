@@ -375,6 +375,8 @@ export interface StowedPropInfo {
 	bonePath: string;
 	label: string;
 	stowedPos?: Vec3;
+	/** True when native hands-free clips shrink this bone away (auto-hides during dances). */
+	autoStow?: boolean;
 }
 
 export interface SlotRuntime {

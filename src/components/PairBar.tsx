@@ -1,4 +1,3 @@
-import { ModelParts } from "./ModelParts";
 import { Link2, Music2, RotateCcw } from "lucide-react";
 import { getBuiltInDanceMeta, isCustomDanceId } from "../engine/BuiltInDances";
 import { useStudioStore } from "../store/useStudioStore";
@@ -169,8 +168,6 @@ export function PairBar() {
 					)}
 				</div>
 			</div>
-
-			<ModelParts key={slot.actor} slot={slot} />
 
 			{/* Subtle live pack download progress bar */}
 			{isLoading && (
