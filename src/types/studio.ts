@@ -49,6 +49,7 @@ export type BodyRegion =
 	| "weapon";
 export type RegionSource = "motionB" | "actorA" | "rest";
 export type RootMode = "ground-scaled" | "prop-locked";
+export type DanceRigTarget = "body" | "companion" | "both";
 export type AlignFrontMode = "clip" | "character";
 export type PartSourceKind = "actorA" | "motionB" | "donorC" | "hidden";
 export type ExportFormat = "still" | "gif" | "png" | "mp4" | "webm";
@@ -78,6 +79,7 @@ export interface SpringSettings {
 
 export interface RigSettings {
 	rootMode: RootMode;
+	danceRigTarget: DanceRigTarget;
 	alignFront: AlignFrontMode;
 	mirror: boolean;
 	offset: Vec3;
@@ -361,6 +363,20 @@ export interface MeshRoleInfo {
 	tris: number;
 }
 
+export interface CompanionRigInfo {
+	prefix: string;
+	label: string;
+	hipsPath: string;
+	meshRole?: string;
+}
+
+export interface StowedPropInfo {
+	key: string;
+	bonePath: string;
+	label: string;
+	stowedPos?: Vec3;
+}
+
 export interface SlotRuntime {
 	status: "idle" | "loading" | "ready" | "error";
 	progress: number;
@@ -368,11 +384,14 @@ export interface SlotRuntime {
 	totalBytes: number;
 	error?: string;
 	actorClips: string[];
+	localActorClips?: Record<string, ClipSummary>;
 	motionClips: string[];
 	clipMeta: Record<string, ClipSummary>;
 	bones: string[];
 	sourceBones: string[];
 	meshRoles: MeshRoleInfo[];
+	companionRigs: CompanionRigInfo[];
+	stowedProps: StowedPropInfo[];
 	springBoneCount: number;
 	pickupOffset: [number, number]; // [across, height]
 }

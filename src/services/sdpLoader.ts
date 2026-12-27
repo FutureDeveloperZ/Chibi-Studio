@@ -1,3 +1,4 @@
+import { resolveBodyHips, isCompanionBone } from "../engine/primaryRig";
 import * as THREE from "three";
 import { type GLTF, GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type {
@@ -81,6 +82,13 @@ function parseSdpBuffer(variantId: string, buf: ArrayBuffer): LoadedSdpPack {
 	) {
 		throw new Error(`SDP1 embedded GLB range out of bounds for ${variantId}`);
 	}
+
+	hdr.hips = resolveBodyHips(hdr, () => {
+		const start = baseOffset + glbOffset;
+		const length = dv.getUint32(start + 12, true);
+		if (length > glbLength - 20) throw new Error("Invalid GLB metadata length");
+		return JSON.parse(new TextDecoder().decode(new Uint8Array(buf, start + 20, length)));
+	});
 
 	return {
 		variantId,
@@ -547,6 +555,9 @@ export async function instantiateSdpPack(pack: LoadedSdpPack): Promise<ParsedChi
 
 	const root = findSkeletonRoot(gltf.scene, pack.hdr.root);
 	const { boneMap, bonePaths, restPoses } = collectBoneHierarchy(root);
+	// First-match lookups (IK, camera, sockets) must prefer the body hierarchy.
+	const companions = new Set(bonePaths.filter((path) => isCompanionBone(path, pack.hdr.hips)));
+	if (companions.size) bonePaths.sort((a, b) => Number(companions.has(a)) - Number(companions.has(b)));
 	const hipsNode = resolveHipsNode(boneMap, bonePaths, pack.hdr.hips);
 	const hipsRestHeight = computeHipsRestHeight(gltf.scene, hipsNode);
 	const { skinnedMeshes, allMeshes, meshRoles } = prepareMeshes(gltf.scene);

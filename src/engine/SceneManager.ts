@@ -838,9 +838,10 @@ export class SceneManager {
 					? slot.actor
 					: slot.motion;
 
+			const danceTarget = slot.rig.danceRigTarget ?? "body";
 			const desiredMotionKey =
 				isCustomDanceId(targetMotionId)
-					? `DANCE:${targetMotionId}@${managed.actorKey}`
+					? `DANCE:${targetMotionId}@${managed.actorKey}@${danceTarget}`
 					: targetMotionId === slot.actor
 						? "__SAME__"
 						: targetMotionId.startsWith("local:")
@@ -852,7 +853,7 @@ export class SceneManager {
 			if (desiredMotionKey && managed.motionKey !== desiredMotionKey) {
 				managed.motionKey = desiredMotionKey;
 				if (isCustomDanceId(targetMotionId)) {
-					this.loadCustomDanceForSlot(managed, targetMotionId);
+					this.loadCustomDanceForSlot(managed, targetMotionId, danceTarget);
 				} else if (desiredMotionKey === "__SAME__") {
 					managed.motionAbort?.abort();
 					managed.motionAbort = null;
@@ -968,7 +969,11 @@ export class SceneManager {
 
 				if (isDanceMotion) {
 					managed.motionKey = "";
-					this.loadCustomDanceForSlot(managed, currentSlot.motion);
+					this.loadCustomDanceForSlot(
+						managed,
+						currentSlot.motion,
+						currentSlot.rig.danceRigTarget ?? "body",
+					);
 				}
 
 				// Ensure current slot clip is valid on the active motion source
@@ -1027,7 +1032,11 @@ export class SceneManager {
 		})();
 	}
 
-	private loadCustomDanceForSlot(managed: ManagedSlot, danceId: string): void {
+	private loadCustomDanceForSlot(
+		managed: ManagedSlot,
+		danceId: string,
+		danceRigTarget: "body" | "companion" | "both" = "body",
+	): void {
 		managed.motionAbort?.abort();
 		const abort = new AbortController();
 		managed.motionAbort = abort;
@@ -1038,7 +1047,7 @@ export class SceneManager {
 				if (abort.signal.aborted || this.disposed) return;
 				if (!source || !managed.instance || !managed.animator) return;
 
-				const retargeted = retargetDanceToInstance(source, managed.instance);
+				const retargeted = retargetDanceToInstance(source, managed.instance, danceRigTarget);
 				managed.animator.setCustomDance(retargeted);
 				this.publishSlotRuntimeMeta(managed);
 				const freshState = useStudioStore.getState();
@@ -1130,7 +1139,16 @@ export class SceneManager {
 			? Object.keys(managed.motionPack.hdr.clips)
 			: actorClips;
 
-		const clipMeta: Record<string, ClipSummary> = {};
+		const localActorClips: Record<string, ClipSummary> = {};
+		for (const c of managed.instance.glbAnimations) {
+			localActorClips[c.name] = {
+				frames: Math.max(1, Math.round(c.duration * 30)),
+				duration: c.duration,
+				fps: 30,
+				loop: true,
+			};
+		}
+		const clipMeta: Record<string, ClipSummary> = managed.motionPack ? {} : localActorClips;
 		if (managed.motionPack) {
 			for (const [name, entry] of Object.entries(managed.motionPack.hdr.clips)) {
 				clipMeta[name] = {
@@ -1139,15 +1157,6 @@ export class SceneManager {
 					fps: entry.fps,
 					loop: entry.loop,
 					humanoid: entry.humanoid,
-				};
-			}
-		} else {
-			for (const c of managed.instance.glbAnimations) {
-				clipMeta[c.name] = {
-					frames: Math.max(1, Math.round(c.duration * 30)),
-					duration: c.duration,
-					fps: 30,
-					loop: true,
 				};
 			}
 		}
@@ -1161,11 +1170,14 @@ export class SceneManager {
 			progress: 1,
 			error: undefined,
 			actorClips,
+			localActorClips,
 			motionClips,
 			clipMeta,
 			bones: [...managed.instance.bonePaths],
 			sourceBones,
 			meshRoles: [...managed.instance.meshRoles],
+			companionRigs: managed.animator ? [...managed.animator.getCompanionRigs()] : [],
+			stowedProps: managed.animator ? [...managed.animator.getStowedProps()] : [],
 			springBoneCount: managed.spring?.count ?? 0,
 		});
 	}
@@ -1400,7 +1412,7 @@ export class SceneManager {
 				: inDirectorGap
 					? slot.actor
 					: slot.motion;
-			const clipKey = `${effectiveMotionId}|${resolvedClipOverride ?? slot.clip}|${slot.clipChain.join(",")}|${slot.rig.alignFront}|${slot.rig.mirror ? 1 : 0}`;
+			const clipKey = `${effectiveMotionId}|${resolvedClipOverride ?? slot.clip}|${slot.clipChain.join(",")}|${slot.rig.alignFront}|${slot.rig.mirror ? 1 : 0}|${slot.rig.danceRigTarget ?? "body"}`;
 			const clipChanged = managed.lastClipKey !== clipKey;
 			managed.lastClipKey = clipKey;
 

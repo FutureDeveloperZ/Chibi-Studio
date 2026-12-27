@@ -1,8 +1,9 @@
+import { detectStowedPropBones, isCompanionBone, listCompanionRigs } from "./primaryRig";
 import * as THREE from "three";
 import { getAutoChainForClip, pickDefaultIdleClip } from "../services/nkasCatalog";
 import { getClipFloatData } from "../services/sdpLoader";
 import type { LoadedSdpPack, ParsedChibiInstance, SdpClipEntry } from "../types/sdp";
-import type { Slot } from "../types/studio";
+import type { CompanionRigInfo, Slot, StowedPropInfo } from "../types/studio";
 import { type BodyColliders, ColliderGroup } from "./BodyColliders";
 import {
 	evaluateRetargetedDance,
@@ -154,6 +155,7 @@ function getPackLookup(pack: LoadedSdpPack): PackBoneLookup {
 	for (let i = 0; i < pack.hdr.bones.length; i++) {
 		const bp = pack.hdr.bones[i];
 		byExactPath.set(bp, i);
+		if (isCompanionBone(bp, pack.hdr.hips)) continue;
 		const canon = canonicalBoneKey(bp);
 		if (canon && !byCanonical.has(canon)) {
 			byCanonical.set(canon, i);
@@ -250,6 +252,8 @@ export class SdpAnimator {
 	private readonly armClearances: ArmClearanceState[] = [];
 	private readonly hipsPath: string | null;
 	private readonly actorEstimatedHipsHeight: number;
+	private readonly companionRigs: CompanionRigInfo[];
+	private readonly stowedProps: StowedPropInfo[];
 
 	// Local GLB AnimationMixer support
 	private glbMixer: THREE.AnimationMixer | null = null;
@@ -295,6 +299,7 @@ export class SdpAnimator {
 		this.targetBoneSet = new Set(instance.bonePaths);
 
 		for (const p of instance.bonePaths) {
+			if (isCompanionBone(p, instance.pack?.hdr.hips)) continue;
 			const canon = canonicalBoneKey(p);
 			if (canon && !this.targetCanonToPath.has(canon)) {
 				this.targetCanonToPath.set(canon, p);
@@ -313,6 +318,9 @@ export class SdpAnimator {
 		this.actorEstimatedHipsHeight = instance.pack
 			? getPackLookup(instance.pack).estimatedHipsHeight
 			: instance.hipsRestHeight || 0.76;
+
+		this.companionRigs = listCompanionRigs(instance);
+		this.stowedProps = detectStowedPropBones(instance);
 
 		this.initArmClearances();
 
@@ -387,6 +395,14 @@ export class SdpAnimator {
 
 	getCustomDance(): RetargetedDanceClip | null {
 		return this.customDance;
+	}
+
+	getCompanionRigs(): CompanionRigInfo[] {
+		return this.companionRigs;
+	}
+
+	getStowedProps(): StowedPropInfo[] {
+		return this.stowedProps;
 	}
 
 	getAvailableClips(): string[] {
@@ -528,6 +544,7 @@ export class SdpAnimator {
 			}
 
 			if (sourceIdx === undefined) {
+				if (isCrossPack && isCompanionBone(targetPath, this.instance.pack?.hdr.hips)) continue;
 				// During cross-character retargeting, never auto-map character-specific
 				// secondary bones (chest, jacket, skirt, hair, ribbons, Bone0xx) onto
 				// a different character's rig just because two names happen to coincide.
@@ -539,7 +556,9 @@ export class SdpAnimator {
 					? (mirrorBonePath(targetPath, this.targetBoneSet) ?? targetPath)
 					: targetPath;
 
-				sourceIdx = lookup.byExactPath.get(lookupPath);
+				sourceIdx = isCrossPack && isCompanionBone(lookupPath, sourcePack.hdr.hips)
+					? undefined
+					: lookup.byExactPath.get(lookupPath);
 				if (sourceIdx === undefined) {
 					const canon = canonicalBoneKey(lookupPath);
 					if (canon) {
@@ -983,7 +1002,30 @@ export class SdpAnimator {
 		headNode.quaternion.premultiply(this.qOffset).normalize();
 	}
 
-	applyVisibility(slot: Slot, activeClipName: string | null, isCustomDance = false): void {
+	private applyStowedPropOverrides(slot: Slot, isCrossOrDance: boolean): void {
+		if (this.stowedProps.length === 0) return;
+		for (const sp of this.stowedProps) {
+			const node = this.instance.boneMap[sp.bonePath];
+			if (!node) continue;
+			const override = slot.embedded?.[sp.key];
+			// In Auto (undefined): stow during dances/cross-motions so embedded props
+			// (e.g. Cinderella's Commander plushie, spoon, parfait) never float in rest pose.
+			// In Hide (false): always stow, even during native idle.
+			if (override === false || (override === undefined && isCrossOrDance)) {
+				node.scale.set(0.0001, 0.0001, 0.0001);
+				if (sp.stowedPos) {
+					node.position.set(sp.stowedPos[0], sp.stowedPos[1], sp.stowedPos[2]);
+				}
+			}
+		}
+	}
+
+	applyVisibility(
+		slot: Slot,
+		activeClipName: string | null,
+		isCustomDance = false,
+		isCrossPack = false,
+	): void {
 		const clipHideSet = new Set<string>();
 		if (activeClipName && this.motionPack && !isCustomDance) {
 			const clipHide = this.motionPack.hdr.clips[activeClipName]?.hide;
@@ -995,6 +1037,27 @@ export class SdpAnimator {
 				for (const role of hdrHide) clipHideSet.add(role);
 			}
 		}
+		// During custom dances or cross-pack motions, inherit the actor's own default idle hide rules
+		// so idle-hidden mesh props (e.g. Marciana's fish Box004) don't pop back in floating mid-air.
+		if ((isCustomDance || isCrossPack) && this.instance.pack) {
+			const actorClips = Object.keys(this.instance.pack.hdr.clips);
+			const idleName = pickDefaultIdleClip(this.instance.variantId, actorClips);
+			if (idleName) {
+				const idleHide = this.instance.pack.hdr.clips[idleName]?.hide;
+				if (idleHide) {
+					for (const role of idleHide) clipHideSet.add(role);
+				}
+				const hdrIdleHide = this.instance.pack.hdr.hide?.[idleName];
+				if (hdrIdleHide) {
+					for (const role of hdrIdleHide) clipHideSet.add(role);
+				}
+			}
+		}
+
+		const dancingCompanion =
+			isCustomDance &&
+			this.companionRigs.length > 0 &&
+			(slot.rig?.danceRigTarget ?? "body") !== "body";
 
 		for (const mesh of this.instance.allMeshes) {
 			if (mesh.userData?.isOutline || mesh.userData?.isWireframeOverlay) continue;
@@ -1006,19 +1069,23 @@ export class SdpAnimator {
 			const role = String(mesh.userData?.role || mesh.name);
 			const isWeaponRole = role === "weapon_skin" || /weapon/i.test(role);
 			const isAccRole = role === "acc" || /^acc(?:_|\d|$)/i.test(role);
+			const isCompanionMesh =
+				dancingCompanion && this.companionRigs.some((rig) => rig.meshRole === role);
 
-			if (isWeaponRole && slot.weapon.source !== "actorA") {
+			if (isWeaponRole && slot.weapon?.source && slot.weapon.source !== "actorA") {
 				mesh.visible = false;
 				continue;
 			}
-			if (isAccRole && slot.accessory.source !== "actorA") {
+			if (isAccRole && !isCompanionMesh && slot.accessory?.source && slot.accessory.source !== "actorA") {
 				mesh.visible = false;
 				continue;
 			}
 
-			const embeddedOverride = slot.embedded[role];
+			const embeddedOverride = slot.embedded?.[role];
 			if (embeddedOverride !== undefined) {
 				mesh.visible = embeddedOverride;
+			} else if (isCompanionMesh) {
+				mesh.visible = true;
 			} else if (isCustomDance && isWeaponRole) {
 				// Keep chibis hands-free during custom dances unless user explicitly toggled weapon on
 				mesh.visible = false;
@@ -1134,6 +1201,42 @@ export class SdpAnimator {
 				sequence: [this.customDance.name],
 				clipIndex: 0,
 			};
+
+			// Keep the non-dancing rig alive in native idle instead of freezing in T-pose
+			const danceTarget =
+				this.companionRigs.length > 0 ? (slot.rig.danceRigTarget ?? "body") : "body";
+			if (this.instance.pack && danceTarget !== "both") {
+				const actorClips = Object.keys(this.instance.pack.hdr.clips);
+				const idleName = pickDefaultIdleClip(this.instance.variantId, actorClips);
+				const idleMap = idleName ? getClipChannelMap(this.instance.pack, idleName) : null;
+				if (idleMap) {
+					const idleDur = Math.max(idleMap.entry.duration, 1 / 30);
+					const idleTime = globalTime % idleDur;
+					const actorMappings = this.getCachedMapping(this.instance.pack, slot, false);
+					const passiveMappings =
+						danceTarget === "companion"
+							? actorMappings.filter(
+									(m) => !isCompanionBone(m.targetPath, this.instance.pack?.hdr.hips),
+								)
+							: this.companionRigs.length > 0
+								? actorMappings.filter((m) =>
+										isCompanionBone(m.targetPath, this.instance.pack?.hdr.hips),
+									)
+								: [];
+					if (passiveMappings.length > 0) {
+						this.applyChannelsFromClip(
+							idleMap,
+							idleTime,
+							passiveMappings,
+							slot,
+							"motionB",
+							false,
+							1,
+						);
+					}
+				}
+			}
+
 			evaluateRetargetedDance(
 				this.customDance,
 				localTime,
@@ -1272,7 +1375,15 @@ export class SdpAnimator {
 		}
 
 		// Automatic torso/chest clearance for cross-character & custom dance arm animations
-		if (isCross) {
+		// (skip when only the companion rig is dancing while the NIKKE plays her own native idle)
+		const bodyIsCrossDancing =
+			isCross &&
+			!(
+				playedCustomDance &&
+				this.companionRigs.length > 0 &&
+				(slot.rig.danceRigTarget ?? "body") === "companion"
+			);
+		if (bodyIsCrossDancing) {
 			this.applyCrossArmClearance(slot, dtSec);
 		} else {
 			this.resetClearanceHistory();
@@ -1280,6 +1391,9 @@ export class SdpAnimator {
 
 		// Per-bone Euler rotation overrides
 		this.applyBoneOverrides(slot);
+
+		// Stow idle-hidden embedded prop bones (e.g. Cinderella's Commander plushie) during dances/cross-motion
+		this.applyStowedPropOverrides(slot, isCross || playedCustomDance);
 
 		// Head look-at (camera or another squad member) before spring physics so hair responds naturally
 		if (evalOpts?.lookAtWorld && slot.rig.lookAt !== "off") {
@@ -1295,7 +1409,7 @@ export class SdpAnimator {
 		}
 
 		// Per-clip & slot mesh visibility
-		this.applyVisibility(slot, resolved?.clipName ?? null, playedCustomDance);
+		this.applyVisibility(slot, resolved?.clipName ?? null, playedCustomDance, isCross);
 
 		this.instance.scene.updateWorldMatrix(true, true);
 		return resolved;

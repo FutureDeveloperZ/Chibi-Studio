@@ -35,6 +35,7 @@ const RAIL_MODES: Array<{
 export function LeftDrawer() {
 	const left = useStudioStore((s) => s.ui.left);
 	const leftOpen = useStudioStore((s) => s.ui.leftOpen);
+	const actorKey = useStudioStore((s) => `${s.activeId}:${s.slots.find((slot) => slot.id === s.activeId)?.actor}`);
 	const slotsCount = useStudioStore((s) => s.slots.length);
 	const propsCount = useStudioStore((s) => s.props.length);
 	const setLeftMode = useStudioStore((s) => s.setLeftMode);
@@ -107,7 +108,7 @@ export function LeftDrawer() {
 								<ClipPicker />
 							</>
 						)}
-						{left === "motions" && <MotionBrowser />}
+						{left === "motions" && <MotionBrowser key={actorKey} />}
 						{left === "dances" && <DanceBrowser />}
 						{left === "lineup" && <LineupPanel />}
 						{left === "props" && <PropLibrary />}

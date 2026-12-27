@@ -2,13 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	Dices,
 	Filter,
-	Layers,
 	Link2,
 	Play,
 	Repeat,
 	RotateCcw,
 	Search,
-	Users,
 	X,
 } from "lucide-react";
 import { getAutoChainForClip, getClipCategory } from "../services/nkasCatalog";
@@ -16,7 +14,7 @@ import { useStudioStore } from "../store/useStudioStore";
 import type { ClipSummary, NkasChibiVariant } from "../types/studio";
 import { CompactVariantSelect, VariantAvatar } from "./ActorPicker";
 
-type MotionTab = "moves" | "unique" | "donor";
+type MotionTab = "own" | "moves" | "unique" | "donor";
 
 const CATEGORIES = [
 	"All",
@@ -79,13 +77,15 @@ export function MotionBrowser() {
 	const setSlotMotion = useStudioStore((s) => s.setSlotMotion);
 	const setSlotClip = useStudioStore((s) => s.setSlotClip);
 	const restoreSlotMotionToActor = useStudioStore((s) => s.restoreSlotMotionToActor);
+	const directorOpen = useStudioStore((s) => s.director.drawerOpen);
 	const updateTimeline = useStudioStore((s) => s.updateTimeline);
 
 	const activeSlot = slots.find((s) => s.id === activeId) ?? slots[0];
 	const actorVariant = activeSlot ? variantMap[activeSlot.actor] : undefined;
-	const motionVariant = activeSlot ? variantMap[activeSlot.motion] : undefined;
+	const localActor = useStudioStore((s) => s.localModels[activeSlot?.actor]);
+	const runtime = useStudioStore((s) => s.runtime[activeSlot?.id]);
 
-	const [tab, setTab] = useState<MotionTab>("moves");
+	const [tab, setTab] = useState<MotionTab>("own");
 	const [category, setCategory] = useState<CategoryFilter>("All");
 	const [query, setQuery] = useState("");
 	const [selectedClipType, setSelectedClipType] = useState<string>("");
@@ -185,14 +185,21 @@ export function MotionBrowser() {
 		});
 	}, [uniqueGroups, category, query]);
 
-	const selectedDonor = variantMap[selectedDonorId] ?? variants[0];
+	const selectedDonor = tab === "own"
+		? actorVariant ?? (localActor && { id: activeSlot.actor, name: localActor.name, clips: runtime?.localActorClips ?? {} })
+		: variantMap[selectedDonorId] ?? actorVariant ?? variants[0];
 
 	const donorClips = useMemo(() => {
 		if (!selectedDonor) return [];
 		const q = query.trim().toLowerCase();
 		const targetCat = category.toLowerCase();
 		const allClipNames = Object.keys(selectedDonor.clips);
+		const priority = (name: string) => {
+			const index = FEATURED_CLIPS.findIndex((clip) => clip === name);
+			return index === -1 ? FEATURED_CLIPS.length : index;
+		};
 		return allClipNames
+			.sort((a, b) => priority(a) - priority(b))
 			.map((clipName) => {
 				const meta = selectedDonor.clips[clipName];
 				const cat = String(getClipCategory(clipName) || "Special");
@@ -239,9 +246,7 @@ export function MotionBrowser() {
 		return () => observer.disconnect();
 	}, [visibleCount, activeListLength]);
 
-	if (!activeSlot) return null;
 
-	const isRetargeted = activeSlot.actor !== activeSlot.motion;
 
 	const applyMotion = (donorId: string, clipName: string, chain?: string[]) => {
 		const st = useStudioStore.getState();
@@ -261,7 +266,7 @@ export function MotionBrowser() {
 			const clipsToAdd = chain && chain.length > 1 ? chain : [clipName];
 			let cursor = startSec;
 			for (const cName of clipsToAdd) {
-				const meta = donor?.clips[cName];
+				const meta = donor?.clips[cName] ?? runtime?.localActorClips?.[cName];
 				const dur = Number(Math.max(0.3, meta?.duration ?? 1.5).toFixed(2));
 				st.addDirectorDanceCue({
 					slotId: activeSlot.id,
@@ -282,8 +287,8 @@ export function MotionBrowser() {
 			return;
 		}
 		setSlotMotion(activeSlot.id, donorId, clipName);
+		setSlotClip(activeSlot.id, chain?.[0] ?? clipName, chain ?? []);
 		if (chain && chain.length > 1) {
-			setSlotClip(activeSlot.id, chain[0], chain);
 			updateTimeline({ chainSequence: true, playing: true });
 		} else {
 			updateTimeline({ chainSequence: false, playing: true });
@@ -291,12 +296,18 @@ export function MotionBrowser() {
 	};
 
 	const handleRandomMotion = () => {
-		if (tab === "donor" && selectedDonor && donorClips.length > 0) {
+		if (tab === "donor" || tab === "own") {
+			if (!selectedDonor || !donorClips.length) return;
 			const pick = donorClips[Math.floor(Math.random() * donorClips.length)];
 			applyMotion(selectedDonor.id, pick.clipName);
 			return;
 		}
-		const pool = filteredMoves.length > 0 ? filteredMoves : allEntries;
+		if (tab === "unique") {
+			const group = filteredUnique[Math.floor(Math.random() * filteredUnique.length)];
+			if (group) applyMotion(group.sampleDonor.id, group.clipName);
+			return;
+		}
+		const pool = filteredMoves;
 		if (pool.length === 0) return;
 		const pick = pool[Math.floor(Math.random() * pool.length)];
 		applyMotion(pick.donor.id, pick.clipName);
@@ -310,58 +321,42 @@ export function MotionBrowser() {
 			.slice(0, 6);
 	}, [recents, favorites, variantMap]);
 
+	if (!activeSlot) return null;
+
 	return (
 		<div className="flex min-h-0 flex-1 flex-col overflow-hidden">
 			{/* Top Header Controls */}
 			<div className="flex flex-none flex-col gap-2 border-b border-[var(--line)] bg-[var(--panel)] p-2.5">
-				{/* Retarget Active Callout */}
-				{isRetargeted && (
-					<div className="flex items-center justify-between gap-2 rounded border border-[var(--cyan)] bg-[var(--cyan-soft)] px-2 py-1.5 text-[11px]">
-						<div className="min-w-0">
-							<div className="font-bold uppercase tracking-wider text-[var(--cyan)] text-[10px]">
-								Cross-Retarget Active
-							</div>
-							<div className="truncate text-[11px] text-[var(--text)]">
-								<strong>{actorVariant?.baseName || activeSlot.actor}</strong> ←{" "}
-								<span className="text-[var(--cyan)]">
-									{motionVariant?.baseName || activeSlot.motion}
-								</span>{" "}
-								<span className="enikk-mono opacity-80">({activeSlot.clip})</span>
-							</div>
-						</div>
-						<button
-							type="button"
-							onClick={() => restoreSlotMotionToActor(activeSlot.id)}
-							className="enikk-btn enikk-btn-sm enikk-btn-cyan shrink-0 !min-h-[24px] !px-2 !text-[10px]"
-						>
-							<RotateCcw size={11} />
-							<span>Restore</span>
-						</button>
-					</div>
-				)}
-
 				{/* Mode Tabs */}
-				<div className="grid grid-cols-3 gap-1 rounded border border-[var(--line)] bg-[var(--panel-subtle)] p-0.5">
+				<div className="grid grid-cols-4 gap-1 rounded-[7px] border border-[var(--line)] bg-[var(--panel-subtle)] p-[3px]">
 					{(
 						[
-							{ id: "moves", label: "All Moves", Icon: Play },
-							{ id: "unique", label: `Types (${uniqueGroups.length})`, Icon: Layers },
-							{ id: "donor", label: "By Donor", Icon: Users },
+							{ id: "own", label: "Own" },
+							{ id: "donor", label: "Borrow" },
+							{ id: "moves", label: "All" },
+							{ id: "unique", label: "Types" },
 						] as const
-					).map(({ id, label, Icon }) => {
+					).map(({ id, label }) => {
 						const active = tab === id;
 						return (
 							<button
 								key={id}
 								type="button"
-								onClick={() => setTab(id)}
-								className={`inline-flex items-center justify-center gap-1 rounded px-1.5 py-1 text-[10.5px] font-bold uppercase tracking-wide transition ${
+								aria-pressed={active}
+								onClick={() => {
+									setTab(id);
+									setQuery("");
+									setCategory("All");
+									setSelectedClipType("");
+								}}
+								className={`inline-flex items-center justify-center gap-1 rounded-[5px] px-1.5 py-1 text-[10.5px] font-bold uppercase tracking-wide transition ${
 									active
-										? "bg-[var(--cyan)] text-black shadow-xs"
-										: "text-[var(--muted)] hover:text-[var(--text)]"
+										? id === "own"
+											? "bg-[var(--accent)] text-[var(--accent-ink)] shadow-xs"
+											: "bg-[var(--cyan)] text-black shadow-xs"
+										: "text-[var(--muted)] hover:bg-[var(--panel)]/60 hover:text-[var(--text)]"
 								}`}
 							>
-								<Icon size={11} />
 								<span className="truncate">{label}</span>
 							</button>
 						);
@@ -380,8 +375,8 @@ export function MotionBrowser() {
 							value={query}
 							onChange={(e) => setQuery(e.target.value)}
 							placeholder={
-								tab === "donor"
-									? "Filter donor clips..."
+								tab === "own" || tab === "donor"
+									? "Search motions..."
 									: "Search clip or donor NIKKE..."
 							}
 							className="enikk-input !min-h-[32px] !py-1 !pl-8 !pr-7 text-[12px]"
@@ -400,8 +395,8 @@ export function MotionBrowser() {
 					<button
 						type="button"
 						onClick={handleRandomMotion}
-						disabled={allEntries.length === 0}
-						title="Apply Random Motion to Actor A"
+						disabled={activeListLength === 0}
+						title="Pick a random matching motion"
 						className="enikk-btn enikk-btn-cyan !min-h-[32px] !px-2.5 text-[11px]"
 					>
 						<Dices size={14} />
@@ -410,7 +405,7 @@ export function MotionBrowser() {
 				</div>
 
 				{/* Category Chips */}
-				<div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+				<div className="flex flex-wrap items-center gap-1 pb-0.5">
 					{CATEGORIES.map((cat) => {
 						const active = category === cat;
 						return (
@@ -481,9 +476,9 @@ export function MotionBrowser() {
 					<div className="flex flex-col gap-1.5">
 						<CompactVariantSelect
 							value={selectedDonor?.id ?? null}
-							onChange={(id) => setSelectedDonorId(id)}
+							onChange={(id) => { setSelectedDonorId(id); setQuery(""); setCategory("All"); }}
 							label="Motion Donor Character"
-							placeholder="Choose any of 411 NIKKEs..."
+							placeholder="Choose a character..."
 						/>
 						{quickDonors.length > 0 && (
 							<div className="flex items-center gap-1 overflow-x-auto">
@@ -494,7 +489,7 @@ export function MotionBrowser() {
 									<button
 										key={v.id}
 										type="button"
-										onClick={() => setSelectedDonorId(v.id)}
+										onClick={() => { setSelectedDonorId(v.id); setQuery(""); setCategory("All"); }}
 										className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] transition ${
 											selectedDonor?.id === v.id
 												? "border-[var(--cyan)] bg-[var(--cyan-soft)] text-[var(--cyan)] font-bold"
@@ -586,7 +581,7 @@ export function MotionBrowser() {
 												}`}
 											>
 												<Play size={11} />
-												<span>{isCurrent ? "Active" : "Apply"}</span>
+												<span>{directorOpen ? "+ Queue" : isCurrent ? "Active" : "Apply"}</span>
 											</button>
 										</div>
 									);
@@ -680,7 +675,7 @@ export function MotionBrowser() {
 													className="enikk-btn enikk-btn-sm enikk-btn-cyan !min-h-[26px] !px-2 !text-[10px]"
 												>
 													<Play size={10} />
-													<span>Apply</span>
+													<span>{directorOpen ? "+ Queue" : "Apply"}</span>
 												</button>
 											</div>
 										</div>
@@ -707,7 +702,7 @@ export function MotionBrowser() {
 					</>
 				)}
 
-				{tab === "donor" && (
+				{(tab === "own" || tab === "donor") && (
 					<>
 						{!selectedDonor ? (
 							<div className="enikk-subcard p-5 text-center text-[11.5px] text-[var(--muted)]">
@@ -719,14 +714,41 @@ export function MotionBrowser() {
 							</div>
 						) : (
 							<div className="flex flex-col gap-1.5">
-								<div className="mb-1 flex items-center justify-between text-[10.5px] text-[var(--muted)]">
+								{tab === "own" && activeSlot.motion !== activeSlot.actor && (
+									<div className="flex items-center justify-between gap-2 rounded-[7px] border border-[var(--cyan)]/40 bg-[var(--cyan-soft)]/50 px-2 py-1.5 text-[10.5px]">
+										<span className="truncate text-[var(--text)]">
+											Using external motion
+										</span>
+										<button
+											type="button"
+											onClick={() => restoreSlotMotionToActor(activeSlot.id)}
+											className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--cyan)]/50 bg-[var(--panel)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--cyan)] transition hover:bg-[var(--cyan)] hover:text-black"
+										>
+											<RotateCcw size={10} />
+											<span>Use Own</span>
+										</button>
+									</div>
+								)}
+
+								<div className="mb-0.5 flex items-center justify-between gap-2 text-[10.5px] text-[var(--muted)]">
 									<span className="truncate">
-										Donor:{" "}
-										<strong className="text-[var(--cyan)]">
+										{tab === "own" ? "Motions for " : "Borrow from "}
+										<strong className={tab === "own" ? "text-[var(--accent)]" : "text-[var(--cyan)]"}>
 											{selectedDonor.name}
 										</strong>
 									</span>
-									<span className="enikk-mono">{donorClips.length} clips</span>
+									<div className="flex shrink-0 items-center gap-1.5">
+										<span className="enikk-mono">{donorClips.length}</span>
+										{tab === "own" && (
+											<button
+												type="button"
+												onClick={() => setTab("donor")}
+												className="rounded border border-[var(--line)] bg-[var(--panel-subtle)] px-1.5 py-[1px] text-[9.5px] font-bold uppercase tracking-wide text-[var(--cyan)] transition hover:border-[var(--cyan)]"
+											>
+												Borrow →
+											</button>
+										)}
+									</div>
 								</div>
 
 								{donorClips.map((entry) => {
@@ -764,7 +786,7 @@ export function MotionBrowser() {
 															: "bg-[var(--cyan-soft)] text-[var(--cyan)]"
 													}`}
 												>
-													{isCurrent ? "Active" : "Apply"}
+													{directorOpen ? "+ Queue" : isCurrent ? "Active" : "Apply"}
 												</span>
 											</button>
 

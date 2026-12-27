@@ -174,6 +174,7 @@ export function createDefaultCameraRig(): CameraRigSettings {
 export function createDefaultRig(): RigSettings {
 	return {
 		rootMode: "ground-scaled",
+		danceRigTarget: "body",
 		alignFront: "clip",
 		mirror: false,
 		offset: [0, 0, 0],
@@ -237,6 +238,8 @@ export function createDefaultRuntime(): SlotRuntime {
 		bones: [],
 		sourceBones: [],
 		meshRoles: [],
+		companionRigs: [],
+		stowedProps: [],
 		springBoneCount: 0,
 		pickupOffset: [0, 0],
 	};
@@ -386,7 +389,7 @@ export interface StudioStore {
 	setSlotMotion: (id: number, motion: string, clip?: string) => void;
 	setSlotClip: (id: number, clip: string, chain?: string[]) => void;
 	setSlotTransform: (id: number, patch: Partial<Pick<Slot, "position" | "rotation" | "scale">>) => void;
-	setSlotEmbedded: (id: number, role: string, visible: boolean) => void;
+	updateEmbedded: (id: number, roles: string[], visible: boolean | undefined) => void;
 	setSlotWeapon: (id: number, patch: Partial<PartSwapConfig>) => void;
 	setSlotAccessory: (id: number, patch: Partial<PartSwapConfig>) => void;
 	setSlotLocked: (id: number, locked: boolean) => void;
@@ -831,6 +834,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 					embedded: {},
 					rig: {
 						...slot.rig,
+						danceRigTarget: "body",
 						overrides: {},
 						selectedBone: null,
 					},
@@ -908,13 +912,17 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 			};
 		}),
 
-	setSlotEmbedded: (id, role, visible) =>
+	updateEmbedded: (id, roles, visible) =>
 		set((s) => ({
-			slots: s.slots.map((slot) =>
-				slot.id === id
-					? { ...slot, embedded: { ...slot.embedded, [role]: visible } }
-					: slot,
-			),
+			slots: s.slots.map((slot) => {
+				if (slot.id !== id) return slot;
+				const embedded = { ...slot.embedded };
+				for (const role of roles) {
+					if (visible === undefined) delete embedded[role];
+					else embedded[role] = visible;
+				}
+				return { ...slot, embedded };
+			}),
 		})),
 
 	setSlotWeapon: (id, patch) =>

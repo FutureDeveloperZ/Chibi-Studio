@@ -1,3 +1,4 @@
+import { partLabel } from "./ModelParts";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import {
 	AlertCircle,
@@ -53,7 +54,7 @@ export function PropLibrary() {
 	const propsList = useStudioStore((s) => s.props);
 	const selectedProp = useStudioStore((s) => s.selectedProp);
 
-	const setSlotEmbedded = useStudioStore((s) => s.setSlotEmbedded);
+	const updateEmbedded = useStudioStore((s) => s.updateEmbedded);
 	const setSlotWeapon = useStudioStore((s) => s.setSlotWeapon);
 	const setSlotAccessory = useStudioStore((s) => s.setSlotAccessory);
 	const addProp = useStudioStore((s) => s.addProp);
@@ -156,9 +157,9 @@ export function PropLibrary() {
 
 	const handleMountDonorPart = () => {
 		if (!inspectorDonor) return;
-		const partLabel = selectedPartRole === "all" ? "Full Mesh" : selectedPartRole;
+		const selectedLabel = selectedPartRole === "all" ? "Full Mesh" : selectedPartRole;
 		addProp({
-			label: `${inspectorDonor.baseName || inspectorDonor.name} · ${partLabel}`,
+			label: `${inspectorDonor.baseName || inspectorDonor.name} · ${selectedLabel}`,
 			sourceType: "nkas",
 			variantId: inspectorDonor.id,
 			meshRole: selectedPartRole,
@@ -227,7 +228,7 @@ export function PropLibrary() {
 											key={part.role}
 											type="button"
 											onClick={() =>
-												setSlotEmbedded(activeSlot.id, part.role, !isVisible)
+												updateEmbedded(activeSlot.id, [part.role], !isVisible)
 											}
 											className={`cmd-item flex items-center justify-between gap-2 px-2 py-1.5 text-left ${
 												isVisible ? "is-selected" : "opacity-65"
@@ -246,7 +247,7 @@ export function PropLibrary() {
 													/>
 												)}
 												<span className="enikk-mono truncate text-[11.5px] font-bold">
-													{part.role}
+													{partLabel(activeSlot.actor, part.role)}
 												</span>
 												{part.count > 1 && (
 													<span className="enikk-mono text-[9.5px] text-[var(--muted)]">
@@ -407,7 +408,7 @@ export function PropLibrary() {
 										>
 											<div className="min-w-0">
 												<div className="enikk-mono truncate text-[11.5px] font-bold">
-													{part.role}
+													{partLabel(inspectorDonor.id, part.role)}
 												</div>
 												<div className="enikk-mono truncate text-[9.5px] text-[var(--muted)]">
 													{part.node}

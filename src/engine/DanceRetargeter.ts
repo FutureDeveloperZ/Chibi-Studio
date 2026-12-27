@@ -1,3 +1,4 @@
+import { getBoneRigPrefix, isCompanionBone, listCompanionRigs } from "./primaryRig";
 import * as THREE from "three";
 import { BVHLoader } from "three/examples/jsm/loaders/BVHLoader.js";
 import { FBXLoader } from "three/examples/jsm/loaders/FBXLoader.js";
@@ -8,7 +9,7 @@ import {
 	sha12Hex,
 } from "../services/customAssetStore";
 import type { ParsedChibiInstance } from "../types/sdp";
-import type { CustomDanceEntry, DanceFormat, Slot } from "../types/studio";
+import type { CustomDanceEntry, DanceFormat, DanceRigTarget, Slot } from "../types/studio";
 import { computeBindWorldFrames } from "./BodyColliders";
 import { getBuiltInDanceSource, isBuiltInDanceId } from "./BuiltInDances";
 import { canonicalBoneKey, mirrorBonePath, resolveMixerRegion } from "./canonicalBones";
@@ -839,10 +840,16 @@ function buildCanonicalBasis(
 	headPos: THREE.Vector3,
 	lThighPos: THREE.Vector3,
 	rThighPos: THREE.Vector3,
+	preferWorldUp = false,
 ): THREE.Quaternion {
 	const up = headPos.clone().sub(hipsPos);
 	if (up.lengthSq() < 1e-8) up.set(0, 1, 0);
 	up.normalize();
+	// Quadruped companions (e.g. Leona's lion or lizards) have spine/head mostly horizontal in rest pose.
+	// Keep their canonical basis upright in world space so dances play upright on their legs.
+	if (preferWorldUp && up.y < 0.65) {
+		up.set(0, 1, 0);
+	}
 
 	const left = lThighPos.clone().sub(rThighPos);
 	left.addScaledVector(up, -left.dot(up));
@@ -962,26 +969,15 @@ export async function loadDanceSource(danceId: string): Promise<ParsedDanceSourc
 	return source;
 }
 
-/**
- * Retargets any `ParsedDanceSource` (built-in or VMD/FBX/BVH/GLB) onto a NIKKE `Bip001`
- * chibi using canonical 2-axis world-space delta retargeting, leg-ratio pelvis scaling,
- * floor-contact clamping, and chibi big-head wrist clearance.
- */
-export function retargetDanceToInstance(
+function retargetDanceToBoneSubset(
 	source: ParsedDanceSource,
 	instance: ParsedChibiInstance,
-): RetargetedDanceClip {
-	let forInst = retargetCache.get(instance);
-	if (!forInst) {
-		forInst = new Map();
-		retargetCache.set(instance, forInst);
-	}
-	const hit = forInst.get(source.id);
-	if (hit) return hit;
-
-	const bindFrames = computeBindWorldFrames(instance);
+	bindFrames: Map<THREE.Object3D, { pos: THREE.Vector3; quat: THREE.Quaternion; matrix: THREE.Matrix4 }>,
+	rigBonePaths: string[],
+	isCompanion: boolean,
+): RetargetedDanceTrack[] {
 	const canonToPath = new Map<string, string>();
-	for (const p of instance.bonePaths) {
+	for (const p of rigBonePaths) {
 		const c = canonicalBoneKey(p);
 		if (c && !canonToPath.has(c)) canonToPath.set(c, p);
 	}
@@ -994,6 +990,7 @@ export function retargetDanceToInstance(
 	};
 
 	const dstHips = dstNodeOf("hips");
+	if (!dstHips) return [];
 	const dstHead = dstNodeOf("head") ?? dstNodeOf("neck") ?? dstNodeOf("spine1");
 	const dstLThigh = dstNodeOf("lThigh");
 	const dstRThigh = dstNodeOf("rThigh");
@@ -1008,6 +1005,7 @@ export function retargetDanceToInstance(
 		getDstBindP(dstHead, new THREE.Vector3(0, 1.35, 0)),
 		getDstBindP(dstLThigh, new THREE.Vector3(-0.13, 0.73, 0)),
 		getDstBindP(dstRThigh, new THREE.Vector3(0.13, 0.73, 0)),
+		isCompanion,
 	);
 	const cDstInv = cDst.clone().invert();
 
@@ -1038,8 +1036,8 @@ export function retargetDanceToInstance(
 		0.5 *
 		(getDstBindP(dstLFoot, new THREE.Vector3(-0.12, 0.06, 0)).clone().applyQuaternion(cDst).y +
 			getDstBindP(dstRFoot, new THREE.Vector3(0.12, 0.06, 0)).clone().applyQuaternion(cDst).y);
-	const dstLeg = Math.max(0.15, dstHipY - dstFootY);
-	const legScale = Math.max(0.25, Math.min(2.5, dstLeg / srcLeg));
+	const dstLeg = Math.max(isCompanion ? 0.04 : 0.15, dstHipY - dstFootY);
+	const legScale = Math.max(isCompanion ? 0.08 : 0.25, Math.min(2.5, dstLeg / srcLeg));
 
 	// Compute 2-axis rest alignment quaternions in canonical space per role
 	const alignCanon = new Map<CanonRole, THREE.Quaternion>();
@@ -1099,7 +1097,7 @@ export function retargetDanceToInstance(
 	meanDx /= Math.max(1, source.frames);
 	meanDz /= Math.max(1, source.frames);
 
-	// Build parent-ordered role list that exist on target chibi
+	// Build parent-ordered role list that exist on target rig
 	interface MappedTarget {
 		role: CanonRole;
 		path: string;
@@ -1124,7 +1122,11 @@ export function retargetDanceToInstance(
 		const bind = bindFrames.get(dst.node);
 		if (!bind) continue;
 		const parentBind = dst.node.parent ? bindFrames.get(dst.node.parent) : undefined;
-		const pRole = ROLE_PARENT[role];
+		// Climb ROLE_PARENT so companions missing intermediate joints (e.g. Penguin UpperArm -> Hand) stay chained
+		let pRole = ROLE_PARENT[role];
+		while (pRole && !roleToMappedIdx.has(pRole)) {
+			pRole = ROLE_PARENT[pRole];
+		}
 		const parentMappedIdx = pRole ? (roleToMappedIdx.get(pRole) ?? -1) : -1;
 
 		const srcRestCanonQ = cSrc.clone().multiply(source.restWorldQ[si]).normalize();
@@ -1145,7 +1147,7 @@ export function retargetDanceToInstance(
 	}
 
 	const hipsParentInvMat = new THREE.Matrix4();
-	if (dstHips?.node.parent) {
+	if (dstHips.node.parent) {
 		const pb = bindFrames.get(dstHips.node.parent);
 		if (pb) hipsParentInvMat.copy(pb.matrix).invert();
 	}
@@ -1181,12 +1183,12 @@ export function retargetDanceToInstance(
 			qDeltaCanon.copy(cSrc).multiply(qSrcAnim).multiply(m.srcRestCanonQInv).normalize();
 
 			// Chibi big-head & wide-torso clearance for tall imported motions (VMD/FBX/BVH)
-			if (source.format !== "builtin") {
+			if (source.format !== "builtin" && !isCompanion) {
 				if (mIdx === iLUpper) qDeltaCanon.premultiply(qOutwardL);
 				else if (mIdx === iRUpper) qDeltaCanon.premultiply(qOutwardR);
 			}
 
-			// Map delta back into target chibi world space
+			// Map delta back into target world space
 			qDstRestCanon.copy(cDst).multiply(m.dstRestWorldQ).normalize();
 			qDstWorld[mIdx]
 				.copy(cDstInv)
@@ -1251,6 +1253,53 @@ export function retargetDanceToInstance(
 		}
 	}
 
+	return mapped.map((m) => ({
+		targetPath: m.path,
+		isHips: m.role === "hips",
+		quats: m.quats,
+		positions: m.positions,
+	}));
+}
+
+/**
+ * Retargets any `ParsedDanceSource` (built-in or VMD/FBX/BVH/GLB) onto a NIKKE `Bip001`
+ * chibi — or onto embedded companion rigs (e.g. Marciana's Penguin, Leona's Lion) —
+ * using canonical 2-axis world-space delta retargeting, leg-ratio pelvis scaling,
+ * floor-contact clamping, and chibi big-head wrist clearance.
+ */
+export function retargetDanceToInstance(
+	source: ParsedDanceSource,
+	instance: ParsedChibiInstance,
+	target: DanceRigTarget = "body",
+): RetargetedDanceClip {
+	let forInst = retargetCache.get(instance);
+	if (!forInst) {
+		forInst = new Map();
+		retargetCache.set(instance, forInst);
+	}
+	const cacheKey = `${source.id}|${target}`;
+	const hit = forInst.get(cacheKey);
+	if (hit) return hit;
+
+	const bindFrames = computeBindWorldFrames(instance);
+	const bodyPaths = instance.bonePaths.filter((p) => !isCompanionBone(p, instance.pack?.hdr.hips));
+	const companionRigs = listCompanionRigs(instance);
+	const effectiveTarget: DanceRigTarget =
+		companionRigs.length > 0 ? target : "body";
+
+	const tracks: RetargetedDanceTrack[] = [];
+	if (effectiveTarget === "body" || effectiveTarget === "both") {
+		tracks.push(...retargetDanceToBoneSubset(source, instance, bindFrames, bodyPaths, false));
+	}
+	if (effectiveTarget === "companion" || effectiveTarget === "both") {
+		for (const comp of companionRigs) {
+			const compPaths = instance.bonePaths.filter(
+				(p) => getBoneRigPrefix(p)?.toLowerCase() === comp.prefix.toLowerCase(),
+			);
+			tracks.push(...retargetDanceToBoneSubset(source, instance, bindFrames, compPaths, true));
+		}
+	}
+
 	const clip: RetargetedDanceClip = {
 		danceId: source.id,
 		variantId: instance.variantId,
@@ -1259,15 +1308,10 @@ export function retargetDanceToInstance(
 		fps: source.fps,
 		frames: source.frames,
 		duration: source.duration,
-		tracks: mapped.map((m) => ({
-			targetPath: m.path,
-			isHips: m.role === "hips",
-			quats: m.quats,
-			positions: m.positions,
-		})),
+		tracks,
 	};
 
-	forInst.set(source.id, clip);
+	forInst.set(cacheKey, clip);
 	return clip;
 }
 

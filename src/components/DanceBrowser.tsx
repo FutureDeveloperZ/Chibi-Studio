@@ -20,6 +20,7 @@ import { importDanceFile } from "../engine/DanceRetargeter";
 import { detectTrackBpm } from "../services/beatSync";
 import { deleteUserDanceRecord } from "../services/customAssetStore";
 import { CommunityDanceLibrary } from "./CommunityDanceLibrary";
+import { DanceRigTargetBar } from "./ModelParts";
 import { jukeboxStreamUrl, useAudioStore } from "../store/useAudioStore";
 import { useStudioStore } from "../store/useStudioStore";
 import type { CustomDanceEntry, WalkPathLoopMode } from "../types/studio";
@@ -243,6 +244,9 @@ export function DanceBrowser() {
 
 			{/* Scrollable Body */}
 			<div className="min-h-0 flex-1 overflow-y-auto p-2.5 flex flex-col gap-3">
+				{/* Companion Dance Rig Target (Marciana Penguin, Leona Lion, etc.) */}
+				{activeSlot && <DanceRigTargetBar slot={activeSlot} />}
+
 				{/* Interactive Walk Path Card */}
 				{activeSlot && walkPath && (
 					<section className="enikk-subcard p-2.5 flex flex-col gap-2">

@@ -18,6 +18,7 @@ export class SkeletonOverlay {
 	private selectedDot: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
 
 	private boundInstance: ParsedChibiInstance | null = null;
+	private meshVisibility: boolean[] = [];
 	private edges: SkeletonEdge[] = [];
 	private jointNodes: { path: string; node: THREE.Object3D }[] = [];
 
@@ -95,10 +96,30 @@ export class SkeletonOverlay {
 		this.edges = [];
 		this.jointNodes = [];
 
+		this.meshVisibility = instance.skinnedMeshes.map((mesh) => mesh.visible);
+		// Keep shared joints if a visible mesh still depends on them.
+		const excluded = new Set<THREE.Object3D>();
+		if (this.meshVisibility.includes(false)) {
+			const visible = new Set<THREE.Object3D>();
+			for (const mesh of instance.skinnedMeshes) {
+				const set = mesh.visible ? visible : excluded;
+				for (const bone of mesh.skeleton.bones) {
+					let node: THREE.Object3D | null = bone;
+					while (node && node !== instance.root && !set.has(node)) {
+						set.add(node);
+						node = node.parent;
+					}
+				}
+			}
+			for (const node of visible) excluded.delete(node);
+		}
 		const nodeToPath = new Map<THREE.Object3D, string>();
 		for (const path of instance.bonePaths) {
 			const node = instance.boneMap[path];
-			if (!node) continue;
+			if (!node || excluded.has(node) || !node.visible) continue;
+			let ancestor = node.parent;
+			while (ancestor && ancestor !== instance.root && !excluded.has(ancestor)) ancestor = ancestor.parent;
+			if (ancestor && excluded.has(ancestor)) continue;
 			nodeToPath.set(node, path);
 			this.jointNodes.push({ path, node });
 		}
@@ -119,6 +140,10 @@ export class SkeletonOverlay {
 		}
 
 		const edgeCount = this.edges.length;
+		this.lines.geometry.dispose();
+		this.jointDots.geometry.dispose();
+		this.lines.geometry = new THREE.BufferGeometry();
+		this.jointDots.geometry = new THREE.BufferGeometry();
 		const lineGeo = this.lines.geometry;
 		lineGeo.setAttribute(
 			"position",
@@ -148,7 +173,8 @@ export class SkeletonOverlay {
 			return;
 		}
 
-		if (this.boundInstance !== instance) {
+		if (this.boundInstance !== instance ||
+			instance.skinnedMeshes.some((mesh, i) => mesh.visible !== this.meshVisibility[i])) {
 			this.rebuildForInstance(instance);
 		}
 
@@ -184,7 +210,7 @@ export class SkeletonOverlay {
 		dotPosAttr.needsUpdate = true;
 
 		const selectedNode = selectedBonePath ? instance.boneMap[selectedBonePath] : null;
-		if (selectedNode) {
+		if (selectedNode && this.jointNodes.some(({ node }) => node === selectedNode)) {
 			this.selectedDot.visible = true;
 			this.selectedDot.position.setFromMatrixPosition(selectedNode.matrixWorld);
 		} else {
@@ -207,10 +233,8 @@ export class SkeletonOverlay {
 		let bestScore = maxNdcRadius;
 		let bestDepth = Infinity;
 
-		for (const path of instance.bonePaths) {
-			const node = instance.boneMap[path];
-			if (!node) continue;
-
+		if (this.boundInstance !== instance) this.rebuildForInstance(instance);
+		for (const { path, node } of this.jointNodes) {
 			this.tmpPos.setFromMatrixPosition(node.matrixWorld);
 			this.tmpNdc.copy(this.tmpPos).project(camera);
 
