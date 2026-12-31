@@ -100,7 +100,7 @@ function collectSample(rgba: Uint8ClampedArray, init: GifInitMessage): void {
 		if (sampleLength > 0) {
 			// Slice backing ArrayBuffer to exact sample length because gifenc reads `t.buffer` in full.
 			const trainedPixels = new Uint8ClampedArray(sampleBuf.buffer.slice(0, sampleLength * 4));
-			const maxColors = 256 - (init.transparent ? 1 : 0);
+			const maxColors = init.colors - (init.transparent ? 1 : 0);
 			globalColors = quantize(trainedPixels, maxColors, { format: "rgb565" });
 		}
 		sampleBuf = undefined;
@@ -108,8 +108,73 @@ function collectSample(rgba: Uint8ClampedArray, init: GifInitMessage): void {
 	reply({ type: "ready" });
 }
 
+const BAYER_4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+/** Nudges pixels up and down in a fixed pattern, so flat areas between two colours become a mix of both. */
+function addPattern(rgba: Uint8ClampedArray, width: number, colors: number): Uint8ClampedArray {
+	const spread = 128 / Math.cbrt(Math.max(2, colors));
+	const out = new Uint8ClampedArray(rgba.length);
+	for (let i = 0; i < rgba.length; i += 4) {
+		const p = i / 4;
+		const nudge = ((BAYER_4[(Math.floor(p / width) % 4) * 4 + ((p % width) % 4)] + 0.5) / 16 - 0.5) * spread;
+		out[i] = rgba[i] + nudge;
+		out[i + 1] = rgba[i + 1] + nudge;
+		out[i + 2] = rgba[i + 2] + nudge;
+		out[i + 3] = rgba[i + 3];
+	}
+	return out;
+}
+
+/** Floyd-Steinberg: what each pixel's colour misses by is made up for by its neighbours. */
+function diffuseError(
+	rgba: Uint8ClampedArray,
+	colors: number[][],
+	width: number,
+	height: number,
+	cutoff: number,
+): Uint8Array {
+	const indices = new Uint8Array(width * height);
+	const nearest = new Int16Array(65536).fill(-1);
+	let row = new Float32Array((width + 2) * 3);
+	let below = new Float32Array((width + 2) * 3);
+	const want = [0, 0, 0];
+	for (let y = 0; y < height; y++) {
+		for (let x = 0; x < width; x++) {
+			const p = y * width + x;
+			if (rgba[p * 4 + 3] < cutoff) continue;
+			const e = (x + 1) * 3;
+			for (let c = 0; c < 3; c++) want[c] = Math.max(0, Math.min(255, rgba[p * 4 + c] + row[e + c]));
+			const key = ((want[0] >> 3) << 11) | ((want[1] >> 2) << 5) | (want[2] >> 3);
+			let index = nearest[key];
+			if (index < 0) {
+				let best = Infinity;
+				for (let i = 0; i < colors.length; i++) {
+					const [r, g, b] = colors[i];
+					const d = (want[0] - r) ** 2 + (want[1] - g) ** 2 + (want[2] - b) ** 2;
+					if (d < best) {
+						best = d;
+						index = i;
+					}
+				}
+				nearest[key] = index;
+			}
+			indices[p] = index;
+			for (let c = 0; c < 3; c++) {
+				const miss = (want[c] - colors[index][c]) / 16;
+				row[e + 3 + c] += miss * 7;
+				below[e - 3 + c] += miss * 3;
+				below[e + c] += miss * 5;
+				below[e + 3 + c] += miss;
+			}
+		}
+		[row, below] = [below, row];
+		below.fill(0);
+	}
+	return indices;
+}
+
 function encodeFrame(rgba: Uint8ClampedArray, init: GifInitMessage): void {
-	const { width, height, transparent, quality, durationCs, total, loop } = init;
+	const { width, height, transparent, quality, durationCs, total } = init;
 	if (
 		frameCount >= total ||
 		(sampleCount > 0 && sampleCount !== gifPaletteFrames(total))
@@ -118,7 +183,7 @@ function encodeFrame(rgba: Uint8ClampedArray, init: GifInitMessage): void {
 	}
 
 	const format: GifEncFormat = quality === "fast" ? "rgb444" : "rgb565";
-	const maxColors = (quality === "fast" ? 128 : 256) - (transparent ? 1 : 0);
+	const maxColors = Math.min(quality === "fast" ? 128 : 256, init.colors) - (transparent ? 1 : 0);
 	const cutoff = Math.max(1, init.alphaCutoff);
 
 	let colors = quality === "crisp" ? undefined : globalColors;
@@ -146,7 +211,10 @@ function encodeFrame(rgba: Uint8ClampedArray, init: GifInitMessage): void {
 
 	// Map every pixel against the trained foreground palette, then shift opaque indices by +1
 	// and reserve index 0 for transparency when alpha is enabled.
-	const indices = applyPalette(rgba, colors, format);
+	const indices =
+		init.dither === "smooth"
+			? diffuseError(rgba, colors, width, height, transparent ? cutoff : 0)
+			: applyPalette(init.dither === "pattern" ? addPattern(rgba, width, colors.length) : rgba, colors, format);
 	if (transparent) {
 		for (let i = 0; i < indices.length; i++) {
 			indices[i] = rgba[i * 4 + 3] >= cutoff ? indices[i] + 1 : 0;
@@ -170,7 +238,8 @@ function encodeFrame(rgba: Uint8ClampedArray, init: GifInitMessage): void {
 		transparent,
 		transparentIndex: 0,
 		dispose: transparent ? 2 : 1,
-		repeat: loop ? 0 : -1,
+		// The file counts repeats after the first play, and leaves the count out to play once.
+		repeat: init.plays === 0 ? 0 : init.plays === 1 ? -1 : init.plays - 1,
 		delay: Math.max(2, delayCs) * 10,
 	});
 

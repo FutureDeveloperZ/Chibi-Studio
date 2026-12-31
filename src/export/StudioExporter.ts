@@ -1,17 +1,16 @@
-import { useAudioStore } from "../store/useAudioStore";
+import { drawOverlays, loadOverlayFonts } from "../engine/OverlayRenderer";
 import { useExportStore } from "../store/useExportStore";
-import { useStudioStore } from "../store/useStudioStore";
-import type { ExportFormat, SiteTheme } from "../types/studio";
-import { prepareExportAudio } from "./audioMux";
+import { type StudioStore, useStudioStore } from "../store/useStudioStore";
+import type { ExportFormat, ExportSettings, SiteTheme } from "../types/studio";
+import { encodeWav, prepareExportAudio } from "./audioMux";
+import { exportPlan } from "./exportPlan";
 import {
-	buildExportFilename,
-	computeClipTiming,
 	computeCropRect,
-	computeOutputSize,
 	exportMimeType,
 	gifPaletteFrames,
 	type CropRect,
 	type ExportWorkerReply,
+	type GifInitMessage,
 } from "./exportSpec";
 import { canEncodeMp4, createMp4Writer, type Mp4Writer } from "./mp4";
 import { canEncodeWebm, createWebmWriter, type WebmWriter } from "./webm";
@@ -240,6 +239,167 @@ function blitCapturedFrame(
 	}
 }
 
+interface FrameTarget {
+	canvas: HTMLCanvasElement;
+	ctx: CanvasRenderingContext2D;
+	isTransparent: boolean;
+	matteColor: string | undefined;
+	fallbackFillColor: string;
+	/** Puts a rendered frame on the canvas, with the background behind it and the overlays on top. */
+	blit: (rendered: HTMLCanvasElement, timeSec: number) => void;
+}
+
+async function prepareFrame(
+	studio: StudioStore,
+	format: ExportFormat,
+	outW: number,
+	outH: number,
+	signal: AbortSignal,
+): Promise<FrameTarget> {
+	const { viewport, exportSettings, stage, director, theme } = studio;
+	const viewW = Math.max(1, viewport.width || 1280);
+	const viewH = Math.max(1, viewport.height || 720);
+	const crop = computeCropRect(viewW, viewH, exportSettings);
+
+	const background =
+		exportSettings.background === "stage" ? stage.background : exportSettings.background;
+	const isTransparent = background === "transparent" && format !== "mp4";
+	const matteColor =
+		exportSettings.background === "solid"
+			? exportSettings.solidColor
+			: background === "chroma"
+				? "#00ff00"
+				: background === "solid"
+					? stage.solidColor
+					: background === "transparent"
+						? exportSettings.solidColor
+						: undefined;
+	const fallbackFillColor = matteColor ?? (theme === "light" ? "#eef1f6" : "#101112");
+
+	const canvas = document.createElement("canvas");
+	canvas.width = outW;
+	canvas.height = outH;
+	const ctx = canvas.getContext("2d", { willReadFrequently: format === "gif" || format === "webm" });
+	if (!ctx) throw new Error("Could not initialize 2D canvas for export.");
+	ctx.imageSmoothingEnabled = true;
+	ctx.imageSmoothingQuality = "high";
+
+	let backdrop: HTMLCanvasElement | null = null;
+	if (!isTransparent) {
+		if (background === "gallery" && stage.galleryUrl) {
+			backdrop = await createGalleryBackdrop(stage.galleryUrl, outW, outH, signal);
+		}
+		if (!backdrop && (background === "studio" || background === "gallery")) {
+			backdrop = createStudioBackdrop(outW, outH, viewW, viewH, crop, theme);
+		}
+	}
+	await loadOverlayFonts(director.items);
+
+	return {
+		canvas,
+		ctx,
+		isTransparent,
+		matteColor,
+		fallbackFillColor,
+		blit: (rendered, timeSec) => {
+			blitCapturedFrame(
+				ctx,
+				rendered,
+				outW,
+				outH,
+				viewW,
+				viewH,
+				crop,
+				isTransparent,
+				backdrop,
+				fallbackFillColor,
+			);
+			drawOverlays(ctx, director.items, timeSec, outW, outH);
+		},
+	};
+}
+
+function gifInit(
+	{ canvas, isTransparent }: FrameTarget,
+	settings: ExportSettings,
+	total: number,
+	durationCs: number,
+): GifInitMessage {
+	return {
+		type: "init",
+		width: canvas.width,
+		height: canvas.height,
+		total,
+		durationCs,
+		transparent: isTransparent,
+		alphaCutoff: settings.alphaCutoff,
+		quality: settings.quality,
+		colors: settings.gifColors,
+		dither: settings.gifDither,
+		plays: settings.gifPlays,
+	};
+}
+
+/** How big the frame now on the canvas is as a GIF of its own. */
+async function gifFrameBytes(frame: FrameTarget, settings: ExportSettings, signal: AbortSignal): Promise<number> {
+	const { width, height } = frame.canvas;
+	const worker = new Worker(new URL("../workers/gif.worker.ts", import.meta.url), { type: "module" });
+	const channel = createWorkerChannel(worker, signal);
+	try {
+		await channel.send(gifInit(frame, settings, 1, 10));
+		const rgba = frame.ctx.getImageData(0, 0, width, height).data;
+		await channel.send({ type: "frame", rgba }, [rgba.buffer]);
+		const done = await channel.send({ type: "finish" });
+		return done.type === "done" ? done.bytes.length : 0;
+	} finally {
+		channel.close();
+	}
+}
+
+let previewing: Promise<unknown> = Promise.resolve();
+
+function waitForPreview(): Promise<unknown> {
+	return previewing.catch(() => undefined);
+}
+
+/**
+ * Renders one frame exactly as it would be exported. `null` if it was aborted or the scene is busy
+ * exporting. `frameBytes` is that frame's full size as a GIF or PNG, for `estimateExportBytes`.
+ */
+export function renderExportPreview(
+	timeSec: number,
+	signal: AbortSignal,
+): Promise<{ canvas: HTMLCanvasElement; frameBytes: number } | null> {
+	const render = async () => {
+		const studio = useStudioStore.getState();
+		const { sceneBridge } = studio;
+		const { format, width, height } = exportPlan(studio);
+		if (!sceneBridge || signal.aborted || useExportStore.getState().running) return null;
+		const frame = await prepareFrame(studio, format, width, height, signal);
+		if (signal.aborted || useExportStore.getState().running) return null;
+		try {
+			await sceneBridge.beginCapture(width, height, frame.isTransparent, frame.matteColor, format === "still");
+			frame.blit(await sceneBridge.sampleAndRender(timeSec, 0), timeSec);
+		} finally {
+			sceneBridge.endCapture();
+		}
+		try {
+			const frameBytes =
+				format === "gif"
+					? await gifFrameBytes(frame, studio.exportSettings, signal)
+					: (await canvasToPngBlob(frame.canvas)).size;
+			return signal.aborted ? null : { canvas: frame.canvas, frameBytes };
+		} catch (err) {
+			if (signal.aborted) return null;
+			throw err;
+		}
+	};
+	// One at a time: they share the renderer with each other and with a real export.
+	const result = waitForPreview().then(render);
+	previewing = result;
+	return result;
+}
+
 export async function checkExportCapabilities(
 	width: number,
 	height: number,
@@ -261,15 +421,9 @@ export async function runStudioExport(format: ExportFormat): Promise<void> {
 	const exportStore = useExportStore.getState();
 	const {
 		sceneBridge,
-		viewport,
 		exportSettings,
-		stage,
 		timeline,
-		slots,
-		activeId,
-		variantMap,
-		localModels,
-		theme,
+		director,
 	} = studio;
 
 	if (!sceneBridge) {
@@ -280,39 +434,10 @@ export async function runStudioExport(format: ExportFormat): Promise<void> {
 		return;
 	}
 
-	const viewportCanvas = sceneBridge.getViewportCanvas();
-	const safeViewport = {
-		width: Math.max(1, viewport.width || viewportCanvas?.clientWidth || 1280),
-		height: Math.max(1, viewport.height || viewportCanvas?.clientHeight || 720),
-		dpr: Math.max(1, viewport.dpr || window.devicePixelRatio || 1),
-	};
-
-	const crop = computeCropRect(safeViewport.width, safeViewport.height, exportSettings);
-	const { width: outW, height: outH, fps } = computeOutputSize(safeViewport, exportSettings, format);
-	const timing = computeClipTiming(timeline, exportSettings.fps, format);
-	const totalFrames = format === "still" ? 1 : timing.frames;
-
-	const activeSlot = slots.find((s) => s.id === activeId) ?? slots[0];
-	const actorId = activeSlot?.actor ?? "nikke";
-	const actorName = variantMap[actorId]?.name ?? localModels[actorId]?.name ?? actorId;
-	const clipName = activeSlot?.clip || "pose";
-	const filename = buildExportFilename(actorName, clipName, format);
+	const { width: outW, height: outH, timing, filename } = exportPlan(studio, format);
+	const { fps } = timing;
+	const totalFrames = timing.frames;
 	const mime = exportMimeType(format);
-
-	const effectiveBg =
-		exportSettings.background === "stage" ? stage.background : exportSettings.background;
-	const isTransparent = effectiveBg === "transparent" && format !== "mp4";
-	const matteColor =
-		exportSettings.background === "solid"
-			? exportSettings.solidColor
-			: effectiveBg === "chroma"
-				? "#00ff00"
-				: effectiveBg === "solid"
-					? stage.solidColor
-					: effectiveBg === "transparent"
-						? exportSettings.solidColor
-						: undefined;
-	const fallbackFillColor = matteColor ?? (theme === "light" ? "#eef1f6" : "#101112");
 
 	const abortController = exportStore.startJob(format, totalFrames);
 	const { signal } = abortController;
@@ -323,79 +448,59 @@ export async function runStudioExport(format: ExportFormat): Promise<void> {
 		}
 	};
 
-	const outputCanvas = document.createElement("canvas");
-	outputCanvas.width = outW;
-	outputCanvas.height = outH;
-	const ctx = outputCanvas.getContext("2d", {
-		willReadFrequently: format === "gif" || format === "webm",
-	});
-	if (!ctx) {
-		useExportStore.getState().failJob("Could not initialize 2D canvas for export.");
-		return;
-	}
-	ctx.imageSmoothingEnabled = true;
-	ctx.imageSmoothingQuality = "high";
-
 	let channel: ReturnType<typeof createWorkerChannel> | undefined;
 	let mp4Writer: Mp4Writer | undefined;
 	let webmWriter: WebmWriter | undefined;
 	let captureStarted = false;
 
 	try {
-		// Prepare optional 2D backdrop for studio/gallery stage modes
-		let backdrop: HTMLCanvasElement | null = null;
-		if (!isTransparent) {
-			if (effectiveBg === "gallery" && stage.galleryUrl) {
-				backdrop = await createGalleryBackdrop(stage.galleryUrl, outW, outH, signal);
-			}
-			if (!backdrop && (effectiveBg === "studio" || effectiveBg === "gallery")) {
-				backdrop = createStudioBackdrop(
-					outW,
-					outH,
-					safeViewport.width,
-					safeViewport.height,
-					crop,
-					theme,
-				);
-			}
-		}
-
-		// Prepare Jukebox audio track for video exports (gracefully yields null on failure)
+		// Mix the Jukebox track with the scene's own sounds (gracefully yields null on failure)
 		let audioBuffer: AudioBuffer | null = null;
-		if (
-			(format === "mp4" || format === "webm") &&
-			exportSettings.includeAudio &&
-			useAudioStore.getState().activeTrack &&
-			!useAudioStore.getState().muted
-		) {
-			updateProgress("Preparing Jukebox audio...", 0, totalFrames, 0.02);
-			audioBuffer = await prepareExportAudio(timing.durationSec, exportSettings, signal);
+		if (format === "wav" || ((format === "mp4" || format === "webm") && exportSettings.includeAudio)) {
+			updateProgress("Preparing audio...", 0, totalFrames, 0.02);
+			audioBuffer = await prepareExportAudio(
+				{
+					startSec: timing.startSec,
+					durationSec: timing.durationSec,
+					speed: timeline.speed > 0 ? timeline.speed : 1,
+					items: director.items,
+				},
+				signal,
+			);
 		}
-		signal.throwIfAborted();
+		if (format === "wav") {
+			if (!audioBuffer) {
+				throw new Error("There's no sound to export. Add a sound or pick a song in the Jukebox first.");
+			}
+			const blob = encodeWav(audioBuffer);
+			useExportStore.getState().finishJob({
+				format,
+				url: URL.createObjectURL(blob),
+				filename,
+				mime,
+				bytes: blob.size,
+				width: 0,
+				height: 0,
+				frames: 0,
+				durationSec: timing.durationSec,
+			});
+			return;
+		}
 
-		await sceneBridge.beginCapture(outW, outH, isTransparent, matteColor);
+		const frame = await prepareFrame(studio, format, outW, outH, signal);
+		const { ctx, canvas: outputCanvas, isTransparent, fallbackFillColor, blit } = frame;
+		signal.throwIfAborted();
+		await waitForPreview();
+
+		await sceneBridge.beginCapture(outW, outH, isTransparent, frame.matteColor, format === "still");
 		captureStarted = true;
 		signal.throwIfAborted();
-
-		const blit = (rendered: HTMLCanvasElement) =>
-			blitCapturedFrame(
-				ctx,
-				rendered,
-				outW,
-				outH,
-				safeViewport.width,
-				safeViewport.height,
-				crop,
-				isTransparent,
-				backdrop,
-				fallbackFillColor,
-			);
 
 		if (format === "still") {
 			updateProgress("Capturing frame...", 0, 1, 0.25);
 			const rendered = await interruptible(sceneBridge.sampleAndRender(timeline.time, 0), signal);
 			signal.throwIfAborted();
-			blit(rendered);
+			blit(rendered, timeline.time);
 
 			updateProgress("Encoding PNG...", 1, 1, 0.75);
 			const blob = await interruptible(canvasToPngBlob(outputCanvas), signal);
@@ -421,17 +526,7 @@ export async function runStudioExport(format: ExportFormat): Promise<void> {
 				type: "module",
 			});
 			channel = createWorkerChannel(worker, signal);
-			await channel.send({
-				type: "init",
-				width: outW,
-				height: outH,
-				total: totalFrames,
-				durationCs: timing.durationCs,
-				transparent: isTransparent,
-				alphaCutoff: exportSettings.alphaCutoff,
-				quality: exportSettings.quality,
-				loop: timeline.loop,
-			});
+			await channel.send(gifInit(frame, exportSettings, totalFrames, timing.durationCs));
 
 			// For "balanced" mode, train a shared 256-color palette on up to 5 evenly spaced keyframes
 			if (exportSettings.quality === "balanced") {
@@ -442,7 +537,7 @@ export async function runStudioExport(format: ExportFormat): Promise<void> {
 						sampleCount === 1
 							? 0
 							: Math.round((s * (totalFrames - 1)) / (sampleCount - 1));
-					const sampleTime = timing.startSec + frameIdx * timing.stepSec;
+					const sampleTime = timing.startSec + ((frameIdx * timing.stepSec) % timing.clipSpanSec);
 					updateProgress(
 						"Sampling GIF palette...",
 						s + 1,
@@ -451,7 +546,7 @@ export async function runStudioExport(format: ExportFormat): Promise<void> {
 					);
 					const rendered = await interruptible(sceneBridge.sampleAndRender(sampleTime, 0), signal);
 					signal.throwIfAborted();
-					blit(rendered);
+					blit(rendered, sampleTime);
 					const rgba = ctx.getImageData(0, 0, outW, outH).data;
 					await channel.send({ type: "sample", rgba }, [rgba.buffer]);
 				}
@@ -486,12 +581,12 @@ export async function runStudioExport(format: ExportFormat): Promise<void> {
 
 		for (let i = 0; i < totalFrames; i++) {
 			signal.throwIfAborted();
-			const t = timing.startSec + i * timing.stepSec;
+			const t = timing.startSec + ((i * timing.stepSec) % timing.clipSpanSec);
 			const dt = i === 0 ? 0 : timing.stepSec;
 
 			const rendered = await interruptible(sceneBridge.sampleAndRender(t, dt), signal);
 			signal.throwIfAborted();
-			blit(rendered);
+			blit(rendered, t);
 
 			const frameProgress = progressStart + ((i + 1) / totalFrames) * progressSpan;
 

@@ -14,6 +14,7 @@ import {
 	Route,
 	User,
 } from "lucide-react";
+import { CameraBar } from "./director/CameraBar";
 import { useStudioStore } from "../store/useStudioStore";
 import type { CameraPreset, GizmoMode } from "../types/studio";
 
@@ -233,6 +234,8 @@ export function ViewportToolbar() {
 					{isRightVisible ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />}
 				</button>
 			</div>
+
+			<CameraBar />
 		</div>
 	);
 }

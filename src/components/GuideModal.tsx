@@ -47,6 +47,11 @@ const SHORTCUTS: { keys: string[]; action: string; group: string }[] = [
 	{ keys: ["F"], action: "Frame active character (or Fit Crop when viewfinder open)", group: "Stage & Camera" },
 	{ keys: ["Shift", "F"], action: "Reset camera view & lens FOV", group: "Stage & Camera" },
 	{ keys: ["V"], action: "Toggle Free-Fly Camera (WASD/Arrows, E/Space up, Q/C down, Shift fast)", group: "Stage & Camera" },
+	{ keys: ["Shift", "C"], action: "Add a camera from the current view", group: "Director" },
+	{ keys: ["C"], action: "Cut to the camera you're looking through, at the playhead", group: "Director" },
+	{ keys: ["Shift", "T"], action: "Add text over the picture", group: "Director" },
+	{ keys: ["Shift", "1", "–", "6"], action: "Add a NIKKE, dance, motion clip, prop, stage or music", group: "Director" },
+	{ keys: ["Delete"], action: "Delete the selected clip, keyframe, cut, camera or light", group: "Director" },
 	{ keys: ["/"], action: "Focus character / motion search box", group: "Navigation" },
 	{ keys: ["Esc"], action: "Close open dialog or exit active gizmo / fly / walk mode", group: "Navigation" },
 	{ keys: ["Left Drag"], action: "Orbit camera freely (full vertical 0°–180° range)", group: "Mouse / Viewport" },
@@ -54,7 +59,7 @@ const SHORTCUTS: { keys: string[]; action: string; group: string }[] = [
 	{ keys: ["RMB", "+", "WASD/QE"], action: "Quick free-fly through 3D stages without toggling Fly Cam", group: "Mouse / Viewport" },
 	{ keys: ["Scroll"], action: "Zoom camera (0.08m close-up macro to 600m+ wide stage view)", group: "Mouse / Viewport" },
 	{ keys: ["Double-Click"], action: "Frame clicked character while keeping current view angle", group: "Mouse / Viewport" },
-	{ keys: ["Click Character"], action: "Select stage slot (or pick-up drag when P active)", group: "Mouse / Viewport" },
+	{ keys: ["Click"], action: "Select a character, prop, light, camera or screen, then drag its arrows to move it", group: "Mouse / Viewport" },
 ];
 
 export function GuideModal() {
@@ -295,26 +300,29 @@ export function GuideModal() {
 								PNG, Animated GIF, Transparent WebM, MP4 &amp; PNG Sequences
 							</h3>
 							<p className="text-[var(--muted)] m-0">
-								Open the <strong>Export</strong> tab to pick aspect ratios (1:1, 4:3,
-								16:9, 9:16, Free, or Custom), target resolution up to 4K (3840), FPS,
-								background override, and timeline trim range.
+								Press <strong>Export</strong> to choose a format, shape, size and frame rate,
+								with a preview of the exact picture. Without Director you export the
+								character's animation. Once you've used Director, you export that scene.
 							</p>
 							<div className="grid sm:grid-cols-2 gap-2.5">
 								<div className="enikk-subcard p-3 flex flex-col gap-1">
 									<span className="diamond-heading">Stills &amp; Loops</span>
 									<p className="text-[12.5px] text-[var(--muted)] m-0">
-										<strong>Still PNG</strong> captures an exact transparent or matted
-										frame. <strong>Animated GIF</strong> uses quantized palettes with
-										adjustable alpha cutoff for crisp sticker loops.
+										<strong>Picture</strong> saves the pose on screen as a PNG.{" "}
+										<strong>GIF</strong> makes a loop, see-through if you like. Fewer colours
+										make a smaller file, and blending smooths the steps between them.
 									</p>
 								</div>
 								<div className="enikk-subcard p-3 flex flex-col gap-1">
 									<span className="diamond-heading">Video &amp; Jukebox Audio</span>
 									<p className="text-[12.5px] text-[var(--muted)] m-0">
 										<strong>MP4 (H.264)</strong> and <strong>WebM (Alpha)</strong> encode
-										hardware-accelerated video directly in your browser and can optionally
-										mux your active <strong>NKAS Jukebox</strong> BGM track! Need lossless
-										compositing? Export a <strong>PNG Sequence ZIP</strong>.
+										hardware-accelerated video directly in your browser and can include your
+										active <strong>NKAS Jukebox</strong> track and the sounds in your scene.
+										Video follows the Director's <strong>Live</strong> row, cuts and all. A
+										still shows whichever camera you're looking through. <strong>Frames</strong>{" "}
+										saves every frame as a PNG in a ZIP, and <strong>Sound</strong> saves just
+										the audio.
 									</p>
 								</div>
 							</div>

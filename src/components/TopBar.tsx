@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { fetchNkasCatalog } from "../services/nkasCatalog";
 import { useAudioStore } from "../store/useAudioStore";
+import { useExportStore } from "../store/useExportStore";
 import { useStudioStore } from "../store/useStudioStore";
 import type { LeftMode } from "../types/studio";
 
@@ -42,11 +43,9 @@ export function TopBar() {
 	const ui = useStudioStore((s) => s.ui);
 	const slots = useStudioStore((s) => s.slots);
 	const activeId = useStudioStore((s) => s.activeId);
-	const showViewfinder = useStudioStore((s) => s.exportSettings.showViewfinder);
 
 	const toggleTheme = useStudioStore((s) => s.toggleTheme);
 	const setLeftMode = useStudioStore((s) => s.setLeftMode);
-	const setRightTab = useStudioStore((s) => s.setRightTab);
 	const setLeftOpen = useStudioStore((s) => s.setLeftOpen);
 	const setRightOpen = useStudioStore((s) => s.setRightOpen);
 	const setWiden = useStudioStore((s) => s.setWiden);
@@ -55,7 +54,7 @@ export function TopBar() {
 	const setActiveId = useStudioStore((s) => s.setActiveId);
 	const addSlot = useStudioStore((s) => s.addSlot);
 	const removeSlot = useStudioStore((s) => s.removeSlot);
-	const updateExportSettings = useStudioStore((s) => s.updateExportSettings);
+	const setExportSetupOpen = useExportStore((s) => s.setSetupOpen);
 
 	const bgmPlaying = useAudioStore((s) => s.playing);
 	const activeTrack = useAudioStore((s) => s.activeTrack);
@@ -81,13 +80,7 @@ export function TopBar() {
 	};
 
 	const handleExportClick = () => {
-		if (ui.widen) setWiden(false);
-		if (ui.right === "export" && ui.rightOpen && !ui.widen) {
-			updateExportSettings({ showViewfinder: !showViewfinder });
-		} else {
-			setRightTab("export");
-			updateExportSettings({ showViewfinder: true });
-		}
+		setExportSetupOpen(true);
 	};
 
 	const handleToggleLeftDrawer = () => {
@@ -330,8 +323,9 @@ export function TopBar() {
 				<button
 					type="button"
 					onClick={handleExportClick}
+					aria-haspopup="dialog"
 					className="enikk-btn enikk-btn-accent"
-					title="Open Export tab & toggle crop viewfinder"
+					title="Open export window"
 				>
 					<Download size={14} />
 					<span>Export</span>

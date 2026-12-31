@@ -99,7 +99,7 @@ export async function createMp4Writer(options: Mp4WriterOptions): Promise<Mp4Wri
 					? createAacPrimingBuffer(audioBuffer.sampleRate, audioBuffer.numberOfChannels)
 					: null;
 			audioSource = new AudioBufferSource(
-				{ codec: audioCodec, quality: new Quality(160_000) },
+				{ codec: audioCodec, quality: new Quality({ bitrate: 160_000 }) },
 				{ startTimestamp: aacPrime ? -aacPrime.duration : 0 },
 			);
 			output.addAudioTrack(audioSource);

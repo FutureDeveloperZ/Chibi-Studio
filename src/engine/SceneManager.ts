@@ -6,14 +6,22 @@ import {
 	instantiateSdpPack,
 	loadLocalGlbInstance,
 } from "../services/sdpLoader";
+import { useAudioStore } from "../store/useAudioStore";
 import { useStudioStore } from "../store/useStudioStore";
 import type { LoadedSdpPack, ParsedChibiInstance } from "../types/sdp";
 import type {
+	CameraPose,
+	CameraTrackTarget,
+	CameraView,
+	DirectorCamera,
 	CameraPreset,
 	CaptureFrameCallbacks,
 	ClipSummary,
+	DirectorItem,
+	DirectorState,
 	ShadingMode,
 	SiteTheme,
+	Slot,
 	StageSettings,
 	Vec3,
 } from "../types/studio";
@@ -22,24 +30,34 @@ import { computeBeatClock, computeBeatSyncRate } from "../services/beatSync";
 import { listUserDances, listUserStages } from "../services/customAssetStore";
 import { BodyColliders } from "./BodyColliders";
 import { isCustomDanceId } from "./BuiltInDances";
+import { CameraBodies } from "./CameraBodies";
+import { anglesFromQuaternion, withCameraAngles, withCameraPosition } from "./cameraPose";
 import { CameraRig } from "./CameraRig";
 import { canonicalBoneKey, isWeaponBone } from "./canonicalBones";
-import { loadDanceSource, retargetDanceToInstance } from "./DanceRetargeter";
+import { loadDanceSource, type RetargetedDanceClip, retargetDanceToInstance } from "./DanceRetargeter";
 import {
 	computeDirectorDuration,
-	evaluateDirectorCameraTrack,
+	directorEndTimes,
+	evaluateCamera,
+	type DirectorSlotEvaluation,
 	evaluateDirectorForSlot,
+	evaluateItemPose,
+	evaluateLiveCamera,
 	evaluatePropTransformTrack,
 	evaluateSlotTransformTrack,
 	evaluateStageFxTrack,
 	evaluateStageTrack,
+	evaluateViewCamera,
+	liveCameraAt,
 } from "./DirectorEngine";
 import { FloorGrid } from "./FloorGrid";
+import { mediaPlayback } from "./MediaPlayback";
 import { ModelOrbitControls } from "./ModelOrbitControls";
 import { attachOutlines, detachOutlines, updateOutlines } from "./OutlineEffect";
 import { PathDrawController, sampleWalkPath } from "./PathWalker";
 import { PickupDragController } from "./PickupDrag";
 import { PropManager, type SlotMountHost } from "./PropManager";
+import { isSceneItem, poseFromObject, SceneItems } from "./SceneItems";
 import { SdpAnimator } from "./SdpAnimator";
 import {
 	applyShading,
@@ -55,6 +73,13 @@ import { StageManager } from "./StageManager";
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
 
+type StudioState = ReturnType<typeof useStudioStore.getState>;
+type SlotMotion = { kind: "pack"; pack: LoadedSdpPack } | { kind: "dance"; clip: RetargetedDanceClip };
+
+/** Loaded motions a character may hold on to before the ones their track doesn't use are let go. */
+const MAX_SPARE_MOTIONS = 8;
+const OWN_MOTION = "__SAME__";
+
 interface ManagedSlot extends SlotMountHost {
 	id: number;
 	slotGroup: THREE.Group;
@@ -64,8 +89,10 @@ interface ManagedSlot extends SlotMountHost {
 	actorKey: string;
 	motionKey: string;
 	motionPack: LoadedSdpPack | null;
+	/** Motions ready to play on this instance, and the ones on their way, by motion key. */
+	motions: Map<string, SlotMotion>;
+	motionLoads: Map<string, Promise<void>>;
 	actorAbort: AbortController | null;
-	motionAbort: AbortController | null;
 	lastShadingKey: string;
 	lastClipKey: string;
 }
@@ -82,6 +109,8 @@ interface SavedCaptureState {
 	gridVisible: boolean;
 	shadowVisible: boolean;
 	wasPlaying: boolean;
+	cameraPosition: THREE.Vector3;
+	cameraTarget: THREE.Vector3;
 }
 
 declare global {
@@ -93,6 +122,30 @@ declare global {
 function round3(n: number): number {
 	return Math.round(n * 1000) / 1000;
 }
+
+/** The item that's selected in the timeline, if it has a place in 3D. */
+function selectedSceneItem(state: ReturnType<typeof useStudioStore.getState>) {
+	const sel = state.directorSelection;
+	const id = sel?.kind === "item" ? sel.id : sel?.kind === "itemKf" ? sel.itemId : null;
+	const item: DirectorItem | undefined = id ? state.director.items.find((i) => i.id === id) : undefined;
+	return item && isSceneItem(item) ? item : null;
+}
+
+/** The camera that's selected in the timeline. */
+function selectedCamera(state: ReturnType<typeof useStudioStore.getState>): DirectorCamera | null {
+	const sel = state.directorSelection;
+	const id = sel?.kind === "camera" ? sel.id : sel?.kind === "camKf" ? sel.cameraId : null;
+	return state.director.cameras.find((c) => c.id === id) ?? null;
+}
+
+type Picked =
+	| { kind: "camera"; id: string }
+	| { kind: "item"; id: string }
+	| { kind: "prop"; id: string }
+	| { kind: "slot"; id: number };
+
+/** How near a click has to land to a lamp or camera, in pixels. */
+const PICK_RADIUS = 22;
 
 function round1(n: number): number {
 	return Math.round(n * 10) / 10;
@@ -120,6 +173,8 @@ export class SceneManager {
 	private readonly stageFx: StageFxManager;
 	private readonly cameraRig: CameraRig;
 	private readonly pathDraw: PathDrawController;
+	private readonly sceneItems = new SceneItems();
+	private readonly cameraBodies = new CameraBodies();
 
 	private readonly keyLight: THREE.DirectionalLight;
 	private readonly hemiLight: THREE.HemisphereLight;
@@ -145,16 +200,28 @@ export class SceneManager {
 	private lastStage3dId: string | null = null;
 	private lastStage3dSettingsSig = "";
 	private lastDirectorCamTime = -1;
-	private lastDirectorCamSig = "";
+	private lastDirector: DirectorState | null = null;
+	private lastCameraView: CameraView | null = null;
+	/** The user has turned away from the camera that was driving the view. */
 	private directorCamUserOverride = false;
+	/** The user is moving the camera they look through; it's kept once the view comes to rest. */
+	private aimPending = false;
+	private readonly pickRay = new THREE.Raycaster();
+	private readonly lastAimPosition = new THREE.Vector3();
+	private readonly lastAimTarget = new THREE.Vector3();
+	/** Lens and tilt of the camera being looked through, on top of what OrbitControls handles. */
+	private viewFov: number | null = null;
+	private viewRoll = 0;
+	private captureAsSeen = false;
 	private captureTransparent = false;
 	private galleryTexUrl: string | null = null;
 	private galleryTexture: THREE.Texture | null = null;
 	private readonly tmpLookAtVec = new THREE.Vector3();
 	private readonly tmpTrackVec = new THREE.Vector3();
+	private readonly tmpTargetVec = new THREE.Vector3();
 
 	private gizmoDragging = false;
-	private gizmoTargetKind: "slot" | "prop" | null = null;
+	private gizmoTargetKind: "slot" | "prop" | "item" | "camera" | null = null;
 	private gizmoTargetId: number | string | null = null;
 	private pointerDownPos: { x: number; y: number } | null = null;
 
@@ -229,6 +296,7 @@ export class SceneManager {
 		this.controls.target.set(0, 0.96, 0);
 		this.controls.onUserInput = () => {
 			this.directorCamUserOverride = true;
+			this.aimPending = true;
 			const st = useStudioStore.getState();
 			if (st.stage.cameraRig.motion === "path") {
 				st.updateCameraRig({ motion: "off" });
@@ -262,6 +330,9 @@ export class SceneManager {
 
 		this.stageFx = new StageFxManager();
 		this.scene.add(this.stageFx.group);
+
+		this.scene.add(this.sceneItems.group);
+		this.scene.add(this.cameraBodies.group);
 
 		this.cameraRig = new CameraRig();
 
@@ -316,26 +387,16 @@ export class SceneManager {
 
 		// 10. Register Capture & Camera Bridge on Zustand Store
 		const bridge: CaptureFrameCallbacks = {
-			beginCapture: (w, h, transparent, solidColor) =>
-				this.beginCapture(w, h, transparent, solidColor),
+			beginCapture: (w, h, transparent, solidColor, asSeen) =>
+				this.beginCapture(w, h, transparent, solidColor, asSeen),
 			sampleAndRender: (timeSec, dtSec) => this.sampleAndRender(timeSec, dtSec),
 			endCapture: () => this.endCapture(),
 			getViewportCanvas: () => this.renderer.domElement,
 			fitCrop: () => this.applyCameraPreset("fitCrop"),
 			applyCameraPreset: (preset) => this.applyCameraPreset(preset),
-			getCameraSnapshot: () => ({
-				position: [
-					round3(this.camera.position.x),
-					round3(this.camera.position.y),
-					round3(this.camera.position.z),
-				],
-				target: [
-					round3(this.controls.target.x),
-					round3(this.controls.target.y),
-					round3(this.controls.target.z),
-				],
-				fov: Math.round(this.camera.fov),
-			}),
+			getCameraSnapshot: () => this.snapshotPose(),
+			getTrackPoint: (target) => this.trackPoint(target),
+			fitCast: (from) => this.fitCast(from),
 		};
 		useStudioStore.getState().setSceneBridge(bridge);
 
@@ -352,7 +413,8 @@ export class SceneManager {
 			"pointerdown",
 			(e: PointerEvent) => {
 				if (e.button === 0) {
-					this.pointerDownPos = { x: e.clientX, y: e.clientY };
+					const onGizmo = Boolean(this.transformControls.object && this.transformControls.axis);
+					this.pointerDownPos = onGizmo ? null : { x: e.clientX, y: e.clientY };
 				}
 			},
 			opts,
@@ -369,12 +431,15 @@ export class SceneManager {
 				if (dist > 6 || this.gizmoDragging || this.pickupDrag.isDragging) return;
 
 				const state = useStudioStore.getState();
-				if (!state.ui.skeleton) return;
-				const managed = this.managedSlots.get(state.activeId);
-				if (!managed?.instance) return;
-
+				if (state.ui.walkDrawMode || state.ui.pickupMode) return;
 				const rect = canvas.getBoundingClientRect();
 				if (rect.width <= 0 || rect.height <= 0) return;
+				if (state.tetherCameraId || !state.ui.skeleton) {
+					this.clickScene(this.pick(e, rect));
+					return;
+				}
+				const managed = this.managedSlots.get(state.activeId);
+				if (!managed?.instance) return;
 				const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
 				const ndcY = 1 - ((e.clientY - rect.top) / rect.height) * 2;
 				const picked = this.skeletonOverlay.pickBone(
@@ -386,6 +451,18 @@ export class SceneManager {
 				if (picked) {
 					state.updateSlotRig(state.activeId, { selectedBone: picked });
 				}
+			},
+			opts,
+		);
+
+		canvas.addEventListener(
+			"pointermove",
+			(e: PointerEvent) => {
+				if (e.buttons !== 0) return;
+				const { tetherCameraId, ui } = useStudioStore.getState();
+				if (ui.walkDrawMode || ui.pickupMode) return;
+				const over = this.pickHandle(e, canvas.getBoundingClientRect());
+				canvas.style.cursor = tetherCameraId ? "crosshair" : over ? "pointer" : "";
 			},
 			opts,
 		);
@@ -431,6 +508,124 @@ export class SceneManager {
 			},
 			opts,
 		);
+	}
+
+	/** The lamp or camera under the pointer. They're small, so close counts. */
+	private pickHandle(e: MouseEvent, rect: DOMRect): Picked | null {
+		const { director } = useStudioStore.getState();
+		let best: Picked | null = null;
+		let nearest = PICK_RADIUS;
+		const consider = (picked: Picked, obj: THREE.Object3D | null) => {
+			if (!obj) return;
+			this.tmpVec.setFromMatrixPosition(obj.matrixWorld).project(this.camera);
+			if (this.tmpVec.z > 1) return; // behind the view
+			const x = rect.left + ((this.tmpVec.x + 1) / 2) * rect.width;
+			const y = rect.top + ((1 - this.tmpVec.y) / 2) * rect.height;
+			const away = Math.hypot(e.clientX - x, e.clientY - y);
+			if (away < nearest) {
+				nearest = away;
+				best = picked;
+			}
+		};
+		if (!this.showsHandles()) return null;
+		for (const item of director.items) {
+			if (item.kind === "light") consider({ kind: "item", id: item.id }, this.sceneItems.getObject(item.id));
+		}
+		for (const cam of director.cameras) {
+			consider({ kind: "camera", id: cam.id }, this.cameraBodies.getObject(cam.id));
+		}
+		return best;
+	}
+
+	/** Whatever is under the pointer: a lamp or camera first, then the nearest solid thing. */
+	private pick(e: MouseEvent, rect: DOMRect): Picked | null {
+		const handle = this.pickHandle(e, rect);
+		if (handle) return handle;
+		const state = useStudioStore.getState();
+		this.pickRay.setFromCamera(
+			new THREE.Vector2(
+				((e.clientX - rect.left) / rect.width) * 2 - 1,
+				1 - ((e.clientY - rect.top) / rect.height) * 2,
+			),
+			this.camera,
+		);
+		let best: Picked | null = null;
+		let nearest = Infinity;
+		const consider = (picked: Picked, obj: THREE.Object3D | null | undefined) => {
+			if (!obj?.visible) return;
+			const hit = this.pickRay.intersectObject(obj, true)[0];
+			if (hit && hit.distance < nearest) {
+				nearest = hit.distance;
+				best = picked;
+			}
+		};
+		for (const item of state.director.items) {
+			if (item.kind === "screen") consider({ kind: "item", id: item.id }, this.sceneItems.getObject(item.id));
+		}
+		// Props can hang off a character, so they get first claim on a tie.
+		for (const prop of state.props) {
+			consider({ kind: "prop", id: prop.id }, this.propManager.getPropObject(prop.id));
+		}
+		for (const [id, managed] of this.managedSlots) {
+			if (managed.instance) consider({ kind: "slot", id }, managed.slotGroup);
+		}
+		return best;
+	}
+
+	private clickScene(picked: Picked | null): void {
+		const state = useStudioStore.getState();
+		if (state.tetherCameraId) {
+			this.tetherTo(state.tetherCameraId, picked);
+			return;
+		}
+		switch (picked?.kind) {
+			case "camera":
+			case "item":
+				state.setDirectorSelection(picked);
+				if (state.ui.gizmo === "off") state.setGizmo("move");
+				return;
+			case "prop":
+				state.setSelectedProp(picked.id);
+				return;
+			case "slot":
+				state.setActiveId(picked.id);
+				return;
+			case undefined:
+				if (selectedSceneItem(state) || selectedCamera(state)) state.setDirectorSelection(null);
+				return;
+			default: {
+				const _exhaustive: never = picked;
+				return _exhaustive;
+			}
+		}
+	}
+
+	private tetherTo(cameraId: string, picked: Picked | null): void {
+		const state = useStudioStore.getState();
+		if (!picked) return; // a miss: keep waiting for a click that lands
+		if (picked.kind === "camera") {
+			state.notify("error", "A camera can't track another camera. Pick a character, prop or light.");
+			return;
+		}
+		const track: CameraTrackTarget =
+			picked.kind === "slot"
+				? { kind: "slot", slotId: picked.id, part: "body" }
+				: picked.kind === "prop"
+					? { kind: "prop", propId: picked.id }
+					: { kind: "item", itemId: picked.id };
+		const cam = state.director.cameras.find((c) => c.id === cameraId);
+		state.updateDirectorCamera(cameraId, {
+			track,
+			rideFrom: cam?.rideFrom ? this.trackPoint(track) : null,
+		});
+		state.setTetherCamera(null);
+		state.setDirectorSelection({ kind: "camera", id: cameraId });
+	}
+
+	/** Lamps and cameras are there to edit with, so a finished video playing doesn't show them. */
+	private showsHandles(): boolean {
+		const { cameraView, timeline } = useStudioStore.getState();
+		return !this.capturing && (cameraView.kind !== "live" || !timeline.playing);
 	}
 
 	private resize(): void {
@@ -553,6 +748,8 @@ export class SceneManager {
 			this.lastCameraRevision = latestAfter.camera.revision;
 			this.applyCameraPreset(latestAfter.camera.preset);
 			this.cameraRig.captureBase(this.camera, this.controls);
+			this.directorCamUserOverride = true;
+			this.aimPending = true;
 		}
 
 		const trackPt = this.getTrackedWorldPoint(latestAfter);
@@ -560,7 +757,7 @@ export class SceneManager {
 		this.cameraRig.beginFrame(
 			this.camera,
 			this.controls,
-			latestAfter.stage.cameraRig,
+			this.rigWithLens(latestAfter.stage.cameraRig),
 			trackPt,
 		);
 		this.controls.stepFly(rawDt);
@@ -575,45 +772,20 @@ export class SceneManager {
 			latestAfter.beatSync.offsetSec,
 		);
 
-		// Apply Director Camera 1 track keyframes (glides when playing/scrubbing, yields to free framing while paused)
-		const camKeys = latestAfter.director.cameraKeyframes;
-		const camSig = `${latestAfter.director.cameraTrackEnabled ? 1 : 0}|${camKeys.map((k) => `${k.id}:${k.t}:${k.ease}:${k.fov}`).join(",")}`;
-		const camTimeMoved = Math.abs(timeSec - this.lastDirectorCamTime) > 1e-4;
-		if (
-			latestAfter.director.cameraTrackEnabled &&
-			camKeys.length > 0 &&
-			(latestAfter.timeline.playing || camTimeMoved || camSig !== this.lastDirectorCamSig)
-		) {
-			if (latestAfter.timeline.playing || camTimeMoved) {
-				this.directorCamUserOverride = false;
-			}
-			this.lastDirectorCamTime = timeSec;
-			this.lastDirectorCamSig = camSig;
-			if (!this.directorCamUserOverride && !this.controls.isInteracting && !this.controls.isFlying) {
-				const pose = evaluateDirectorCameraTrack(camKeys, timeSec);
-				if (pose) {
-					this.camera.position.set(pose.position[0], pose.position[1], pose.position[2]);
-					this.controls.target.set(pose.target[0], pose.target[1], pose.target[2]);
-					this.camera.lookAt(this.controls.target);
-					if (Math.abs(this.camera.fov - pose.fov) > 0.01) {
-						this.camera.fov = pose.fov;
-						this.camera.updateProjectionMatrix();
-					}
-					this.cameraRig.captureBase(this.camera, this.controls);
-				}
-			}
-		}
+		this.driveDirectorCamera(latestAfter, timeSec, wrappedOrSeeked);
 
 		this.cameraRig.apply(
 			timeSec,
 			latestAfter.timeline.duration,
 			beatClock.pulse,
-			latestAfter.stage.cameraRig,
+			this.rigWithLens(latestAfter.stage.cameraRig),
 			this.camera,
 			this.controls,
 			trackPt,
 			false,
 		);
+		if (this.viewRoll !== 0) this.camera.rotateZ(-this.viewRoll * DEG2RAD);
+		this.shakeView(latestAfter, timeSec, beatClock.pulse);
 
 		// Keep far plane dynamically wide enough as the user zooms out or flies across large stages
 		const camDist = this.camera.position.distanceTo(this.controls.target);
@@ -644,12 +816,280 @@ export class SceneManager {
 			false,
 		);
 
+		const audio = useAudioStore.getState();
+		mediaPlayback.follow(latestAfter.director.items, timeSec, {
+			playing: latestAfter.timeline.playing,
+			speed: latestAfter.timeline.speed,
+			gain: audio.muted ? 0 : audio.master,
+		});
+		this.sceneItems.update(latestAfter.director, timeSec, {
+			beatPulse: beatClock.pulse,
+			selectedId: selectedSceneItem(latestAfter)?.id ?? null,
+			editing: this.showsHandles(),
+			eye: this.camera.position,
+		});
+		const { cameraView } = latestAfter;
+		this.cameraBodies.update(
+			latestAfter.director.cameras,
+			(cam) => evaluateCamera(cam, timeSec, this.followTrack),
+			{
+				eye: this.camera.position,
+				hiddenId: cameraView.kind === "camera" ? cameraView.id : null,
+				selectedId: latestAfter.tetherCameraId ?? selectedCamera(latestAfter)?.id ?? null,
+				visible: this.showsHandles(),
+			},
+		);
+
 		const activeSlot = latestAfter.slots.find((s) => s.id === latestAfter.activeId);
 		this.pathDraw.syncOverlay(activeSlot, latestAfter.ui.walkDrawMode, false);
 
 		// 9. Render
 		this.renderer.render(this.scene, this.camera);
 	};
+
+	private rigWithLens(rig: StageSettings["cameraRig"]): StageSettings["cameraRig"] {
+		return this.viewFov === null ? rig : { ...rig, fov: this.viewFov };
+	}
+
+	private placeCamera(pose: CameraPose): void {
+		// Left over from the user's last drag, it would push this camera off its mark.
+		this.controls.stopMomentum();
+		this.camera.position.set(...pose.position);
+		this.controls.target.set(...pose.target);
+		this.camera.lookAt(this.controls.target);
+		this.cameraRig.captureBase(this.camera, this.controls);
+	}
+
+	/**
+	 * Moves the viewport with the camera it's looking through. The live cameras glide while playing or
+	 * scrubbing and give way to free framing while paused; moving the view while looking through one
+	 * particular camera aims that camera.
+	 */
+	private driveDirectorCamera(
+		state: ReturnType<typeof useStudioStore.getState>,
+		timeSec: number,
+		seeked: boolean,
+	): void {
+		const { director, cameraView: view } = state;
+		const { playing } = state.timeline;
+		const viewChanged = view !== this.lastCameraView;
+		// Switching away before the view has settled still keeps the angle it got to.
+		if (viewChanged && this.aimPending) this.saveAim(state, this.lastCameraView, timeSec);
+		const changed = viewChanged || director !== this.lastDirector;
+		const moved = seeked || Math.abs(timeSec - this.lastDirectorCamTime) > 1e-4;
+		this.lastCameraView = view;
+		this.lastDirector = director;
+		this.lastDirectorCamTime = timeSec;
+
+		const busy = this.controls.isInteracting || this.controls.isFlying;
+		if (viewChanged || view.kind !== "camera") this.aimPending = false;
+		if (this.aimPending) {
+			const resting =
+				!busy &&
+				this.camera.position.distanceToSquared(this.lastAimPosition) < 1e-6 &&
+				this.controls.target.distanceToSquared(this.lastAimTarget) < 1e-6;
+			this.lastAimPosition.copy(this.camera.position);
+			this.lastAimTarget.copy(this.controls.target);
+			if (resting) {
+				this.aimPending = false;
+				this.saveAim(state, view, timeSec);
+			}
+			return;
+		}
+
+		if (viewChanged || playing || moved) this.directorCamUserOverride = false;
+		const pose = evaluateViewCamera(director, view, timeSec, this.followTrack);
+		// What a camera tracks can move while nothing about the camera itself does.
+		const tracking = this.viewedCamera(state, timeSec)?.track != null;
+		this.viewFov = pose?.fov ?? null;
+		this.viewRoll = pose && !this.directorCamUserOverride && !busy ? (pose.roll ?? 0) : 0;
+		if (pose && (playing || moved || changed || tracking) && !this.directorCamUserOverride && !busy) {
+			this.placeCamera(pose);
+		}
+	}
+
+	/** Gives the camera that `view` looks through the angle the user just framed. */
+	private saveAim(
+		state: ReturnType<typeof useStudioStore.getState>,
+		view: CameraView | null,
+		timeSec: number,
+	): void {
+		const cam =
+			view?.kind === "camera" ? state.director.cameras.find((c) => c.id === view.id && !c.vmd) : undefined;
+		if (!cam) return;
+		const pose = this.withoutRide(cam, this.snapshotPose());
+		if (state.director.autoKeyframe) {
+			state.upsertDirectorCameraKeyframe(cam.id, {
+				...pose,
+				t: timeSec,
+				label: `Shot ${cam.keyframes.length + 1}`,
+				ease: "smooth",
+			});
+		} else if (cam.keyframes.length === 0) {
+			state.updateDirectorCamera(cam.id, { pose });
+		} else {
+			// A keyframed camera keeps its move. The new angle stays up until the playhead moves on.
+			this.directorCamUserOverride = true;
+		}
+	}
+
+	/** The camera the viewport is showing the picture of, if any. */
+	private viewedCamera(
+		{ director, cameraView }: ReturnType<typeof useStudioStore.getState>,
+		timeSec: number,
+	): DirectorCamera | null {
+		if (cameraView.kind === "free") return null;
+		if (cameraView.kind === "camera") return director.cameras.find((c) => c.id === cameraView.id) ?? null;
+		return director.cameraTrackEnabled ? liveCameraAt(director, timeSec) : null;
+	}
+
+	/** Aims a camera at what it tracks, and carries it along if it rides with it. */
+	private readonly followTrack = (cam: DirectorCamera, pose: CameraPose): CameraPose => {
+		const at = cam.track && this.trackPoint(cam.track);
+		if (!at) return pose;
+		const ride = this.rideOffset(cam);
+		const [x, y, z] = pose.position;
+		return { ...pose, position: [x + ride[0], y + ride[1], z + ride[2]], target: at };
+	};
+
+	/** How far a riding camera has been carried from where it was put. */
+	private rideOffset(cam: DirectorCamera): Vec3 {
+		const at = cam.track && cam.rideFrom ? this.trackPoint(cam.track) : null;
+		if (!at || !cam.rideFrom) return [0, 0, 0];
+		return [at[0] - cam.rideFrom[0], at[1] - cam.rideFrom[1], at[2] - cam.rideFrom[2]];
+	}
+
+	/** Takes the ride back out, for keeping: it gets added again every frame. */
+	private withoutRide(cam: DirectorCamera, pose: CameraPose): CameraPose {
+		const [dx, dy, dz] = this.rideOffset(cam);
+		const back = ([x, y, z]: Vec3): Vec3 => [round3(x - dx), round3(y - dy), round3(z - dz)];
+		return { ...pose, position: back(pose.position), target: back(pose.target) };
+	}
+
+	private trackPoint(target: CameraTrackTarget): Vec3 | null {
+		const at = this.tmpTargetVec;
+		switch (target.kind) {
+			case "slot": {
+				const managed = this.managedSlots.get(target.slotId);
+				if (!managed?.instance) return null;
+				managed.slotGroup.updateWorldMatrix(true, false);
+				at.setFromMatrixPosition(managed.slotGroup.matrixWorld);
+				const { x, y, z } = at;
+				const height = managed.slotGroup.scale.y;
+				const { boneMap, bonePaths, hipsNode } = managed.instance;
+				if (target.part === "head") {
+					const path = bonePaths.find((p) => canonicalBoneKey(p) === "bip001 head");
+					const head = path ? boneMap[path] : undefined;
+					if (!head) return [x, y + 1.5 * height, z];
+					head.updateWorldMatrix(true, false);
+					at.setFromMatrixPosition(head.matrixWorld);
+					return [at.x, at.y, at.z];
+				}
+				// Follows dances around the floor, but not every bounce up and down.
+				if (hipsNode) {
+					hipsNode.updateWorldMatrix(true, false);
+					at.setFromMatrixPosition(hipsNode.matrixWorld);
+				}
+				return [at.x, y + 0.96 * height, at.z];
+			}
+			case "prop": {
+				const obj = this.propManager.getPropObject(target.propId);
+				if (!obj) return null;
+				obj.updateWorldMatrix(true, false);
+				at.setFromMatrixPosition(obj.matrixWorld);
+				return [at.x, at.y, at.z];
+			}
+			case "item": {
+				const { director, timeline } = useStudioStore.getState();
+				const item = director.items.find((i) => i.id === target.itemId);
+				if (!item || !isSceneItem(item)) return null;
+				if (item.kind === "light") {
+					const { x, y, z } = evaluateItemPose(item, timeline.time);
+					return [x, y, z];
+				}
+				const obj = this.sceneItems.getObject(item.id);
+				if (!obj) return null;
+				obj.updateWorldMatrix(true, false);
+				at.set(0, 0.5, 0).applyMatrix4(obj.matrixWorld); // it stands on its bottom edge
+				return [at.x, at.y, at.z];
+			}
+			default: {
+				const _exhaustive: never = target;
+				return _exhaustive;
+			}
+		}
+	}
+
+	private fitCast(from: CameraPose): CameraPose {
+		const { viewport, exportSettings } = useStudioStore.getState();
+		// Head and feet, with room for hair and a hat. Some rigs have stray bones metres above them.
+		const box = new THREE.Box3();
+		for (const [slotId, { slotGroup, instance }] of this.managedSlots) {
+			const head = instance && this.trackPoint({ kind: "slot", slotId, part: "head" });
+			if (!head) continue;
+			const size = Math.abs(slotGroup.scale.y);
+			box.expandByPoint(new THREE.Vector3(head[0] - 0.55 * size, head[1] + 0.6 * size, head[2] - 0.45 * size));
+			box.expandByPoint(new THREE.Vector3(head[0] + 0.55 * size, slotGroup.position.y, head[2] + 0.45 * size));
+		}
+		if (box.isEmpty()) box.copy(this.computeSubjectsBounds(true));
+		const middle = box.getCenter(new THREE.Vector3());
+		const back = new THREE.Vector3(...from.position).sub(new THREE.Vector3(...from.target));
+		if (back.lengthSq() < 1e-6) back.set(0, 0, 1);
+		back.normalize();
+		const right = new THREE.Vector3().crossVectors(THREE.Object3D.DEFAULT_UP, back);
+		if (right.lengthSq() < 1e-6) right.set(1, 0, 0);
+		right.normalize();
+		const up = new THREE.Vector3().crossVectors(back, right);
+
+		const crop = computeCropRect(viewport.width, viewport.height, exportSettings);
+		const tanV = Math.tan((from.fov * DEG2RAD) / 2) * Math.max(0.2, crop.height / Math.max(1, viewport.height));
+		const tanH = (tanV * crop.width) / Math.max(1, crop.height);
+		let distance = 0.5;
+		for (let i = 0; i < 8; i++) {
+			const corner = new THREE.Vector3(
+				i & 1 ? box.max.x : box.min.x,
+				i & 2 ? box.max.y : box.min.y,
+				i & 4 ? box.max.z : box.min.z,
+			).sub(middle);
+			const reach = Math.max(Math.abs(corner.dot(up)) / tanV, Math.abs(corner.dot(right)) / tanH);
+			distance = Math.max(distance, corner.dot(back) + reach);
+		}
+		const place = middle.clone().addScaledVector(back, distance * 1.06);
+		return {
+			...from,
+			position: [round3(place.x), round3(place.y), round3(place.z)],
+			target: [round3(middle.x), round3(middle.y), round3(middle.z)],
+		};
+	}
+
+	/** Only turns the picture, and from the time alone, so exports shake the same and nothing drifts. */
+	private shakeView(state: ReturnType<typeof useStudioStore.getState>, t: number, beatPulse: number): void {
+		if (!this.capturing && this.directorCamUserOverride) return;
+		const cam =
+			this.capturing && !this.captureAsSeen
+				? state.director.cameraTrackEnabled
+					? liveCameraAt(state.director, t)
+					: null
+				: this.viewedCamera(state, t);
+		if (!cam || (cam.shake <= 0 && cam.beatShake <= 0)) return;
+		const sway = cam.shake * 2.2 * DEG2RAD;
+		const kick = cam.beatShake * beatPulse * 1.8 * DEG2RAD;
+		const side = Math.sin(t * 7.3) >= 0 ? 1 : -1;
+		this.camera.rotateX(sway * (0.6 * Math.sin(t * 2.3 + 0.4) + 0.4 * Math.sin(t * 5.1)) + kick);
+		this.camera.rotateY(sway * (0.65 * Math.sin(t * 1.9) + 0.35 * Math.sin(t * 4.3 + 1.1)));
+		this.camera.rotateZ(sway * 0.5 * Math.sin(t * 1.3 + 2) + kick * 0.6 * side);
+	}
+
+	/** The view as a camera would keep it: OrbitControls' aim plus the lens and tilt in use. */
+	private snapshotPose(): CameraPose {
+		const round = (v: THREE.Vector3): Vec3 => [round3(v.x), round3(v.y), round3(v.z)];
+		return {
+			position: round(this.camera.position),
+			target: round(this.controls.target),
+			fov: Math.round(this.viewFov ?? this.camera.fov),
+			roll: this.viewRoll,
+		};
+	}
 
 	private syncEnvironment(stage: StageSettings, theme: SiteTheme): void {
 		if (theme !== this.lastTheme) {
@@ -805,8 +1245,9 @@ export class SceneManager {
 					actorKey: "",
 					motionKey: "",
 					motionPack: null,
+					motions: new Map(),
+					motionLoads: new Map(),
 					actorAbort: null,
-					motionAbort: null,
 					lastShadingKey: "",
 					lastClipKey: "",
 				};
@@ -825,49 +1266,126 @@ export class SceneManager {
 				this.loadActorForSlot(managed, slot.actor, state);
 			}
 
-			// Cross-character motion pack OR custom dance load check (honors Director cues; returns to native idle in gaps)
-			const hasSlotCues = state.director.danceCues.some((c) => c.slotId === slot.id);
-			const cueNow = evaluateDirectorForSlot(
-				slot.id,
-				state.director,
-				state.timeline.time,
-			).activeCue;
-			const targetMotionId = cueNow
-				? cueNow.motionId
-				: hasSlotCues
-					? slot.actor
-					: slot.motion;
+			this.applyMotion(managed, slot, state, this.motionAt(slot, state, state.timeline.time).motionId);
+			this.preloadCues(managed, slot, state);
+		}
+	}
 
-			const danceTarget = slot.rig.danceRigTarget ?? "body";
-			const desiredMotionKey =
-				isCustomDanceId(targetMotionId)
-					? `DANCE:${targetMotionId}@${managed.actorKey}@${danceTarget}`
-					: targetMotionId === slot.actor
-						? "__SAME__"
-						: targetMotionId.startsWith("local:")
-							? "__SAME__"
-							: catalogReady && state.variantMap[targetMotionId]
-								? `${targetMotionId}@${state.manifestVersion}`
-								: "";
+	/** What a character plays at a moment: their clip there, the idle between clips, or else their own motion. */
+	private motionAt(
+		slot: Slot,
+		state: StudioState,
+		timeSec: number,
+	): { motionId: string; evaluation: DirectorSlotEvaluation; inGap: boolean } {
+		const evaluation = evaluateDirectorForSlot(slot.id, state.director, timeSec);
+		const cue = evaluation.activeCue;
+		const inGap = !cue && state.director.danceCues.some((c) => c.slotId === slot.id);
+		return { motionId: cue ? cue.motionId : inGap ? slot.actor : slot.motion, evaluation, inGap };
+	}
 
-			if (desiredMotionKey && managed.motionKey !== desiredMotionKey) {
-				managed.motionKey = desiredMotionKey;
-				if (isCustomDanceId(targetMotionId)) {
-					this.loadCustomDanceForSlot(managed, targetMotionId, danceTarget);
-				} else if (desiredMotionKey === "__SAME__") {
-					managed.motionAbort?.abort();
-					managed.motionAbort = null;
-					managed.motionPack = managed.instance?.pack ?? null;
-					if (managed.animator) {
-						managed.animator.setCustomDance(null);
-						managed.animator.setMotionPack(managed.motionPack);
-						this.publishSlotRuntimeMeta(managed);
-					}
-				} else {
-					managed.animator?.setCustomDance(null);
-					this.loadMotionPackForSlot(managed, targetMotionId, state);
-				}
+	/** Empty while the motion can't be loaded yet. */
+	private motionKeyFor(managed: ManagedSlot, slot: Slot, state: StudioState, motionId: string): string {
+		if (isCustomDanceId(motionId)) {
+			return `DANCE:${motionId}@${managed.actorKey}@${slot.rig.danceRigTarget ?? "body"}`;
+		}
+		if (motionId === slot.actor || motionId.startsWith("local:")) return OWN_MOTION;
+		return state.catalogStatus === "ready" && state.variantMap[motionId]
+			? `${motionId}@${state.manifestVersion}`
+			: "";
+	}
+
+	/** Switches a character to a motion: at once if it's loaded, else as soon as it is. */
+	private applyMotion(managed: ManagedSlot, slot: Slot, state: StudioState, motionId: string): void {
+		const key = this.motionKeyFor(managed, slot, state, motionId);
+		if (!key || managed.motionKey === key) return;
+		managed.motionKey = key;
+		if (key === OWN_MOTION) {
+			const pack = managed.instance?.pack ?? null;
+			managed.motionPack = pack;
+			managed.animator?.setCustomDance(null);
+			managed.animator?.setMotionPack(pack);
+			if (motionId === slot.motion) this.publishSlotRuntimeMeta(managed);
+			return;
+		}
+		if (!isCustomDanceId(motionId)) managed.animator?.setCustomDance(null);
+		const ready = managed.motions.get(key);
+		if (ready) this.useMotion(managed, ready, motionId);
+		else void this.loadMotion(managed, slot, state, motionId, key);
+	}
+
+	private useMotion(managed: ManagedSlot, motion: SlotMotion, motionId: string): void {
+		if (motion.kind === "dance") {
+			managed.animator?.setCustomDance(motion.clip);
+		} else {
+			managed.motionPack = motion.pack;
+			managed.animator?.setMotionPack(motion.pack);
+		}
+		managed.lastClipKey = ""; // settles hair and skirts into the new pose
+		// The clip lists show the character's own motion, not whichever clip is passing by.
+		const slot = useStudioStore.getState().slots.find((s) => s.id === managed.id);
+		if (slot?.motion !== motionId) return;
+		if (motion.kind === "pack") {
+			const clips = Object.keys(motion.pack.hdr.clips);
+			if (clips.length > 0 && !clips.includes(slot.clip)) {
+				const clip = pickDefaultIdleClip(motionId, clips);
+				useStudioStore.setState((s) => ({
+					slots: s.slots.map((x) => (x.id === managed.id ? { ...x, clip } : x)),
+				}));
 			}
+		}
+		this.publishSlotRuntimeMeta(managed);
+	}
+
+	private loadMotion(
+		managed: ManagedSlot,
+		slot: Slot,
+		state: StudioState,
+		motionId: string,
+		key: string,
+	): Promise<void> {
+		const loading = managed.motionLoads.get(key);
+		if (loading) return loading;
+		const load = async (): Promise<SlotMotion | null> => {
+			if (isCustomDanceId(motionId)) {
+				const source = await loadDanceSource(motionId);
+				if (!source || !managed.instance) return null;
+				const clip = retargetDanceToInstance(source, managed.instance, slot.rig.danceRigTarget ?? "body");
+				return { kind: "dance", clip };
+			}
+			const variant = state.variantMap[motionId];
+			if (!variant) return null;
+			return { kind: "pack", pack: await fetchSdpPack(motionId, variant.pack, state.manifestVersion) };
+		};
+		const pending = load()
+			.then((motion) => {
+				// Dropped from the list means the character was swapped or removed meanwhile.
+				if (this.disposed || managed.motionLoads.get(key) !== pending || !motion) return;
+				managed.motions.set(key, motion);
+				if (managed.motionKey === key) this.useMotion(managed, motion, motionId);
+			})
+			.catch((err: unknown) => {
+				console.warn(`[SceneManager] Failed loading motion ${motionId}:`, err);
+			});
+		managed.motionLoads.set(key, pending);
+		return pending;
+	}
+
+	/** Gets every motion on a character's track ready, so clips change without a hitch and in exports too. */
+	private preloadCues(managed: ManagedSlot, slot: Slot, state: StudioState): void {
+		if (!managed.instance) return;
+		const needed = new Set([managed.motionKey]);
+		for (const cue of state.director.danceCues) {
+			if (cue.slotId !== slot.id) continue;
+			const key = this.motionKeyFor(managed, slot, state, cue.motionId);
+			if (!key || key === OWN_MOTION || needed.has(key)) continue;
+			needed.add(key);
+			void this.loadMotion(managed, slot, state, cue.motionId, key);
+		}
+		if (managed.motions.size <= Math.max(MAX_SPARE_MOTIONS, needed.size)) return;
+		for (const key of managed.motions.keys()) {
+			if (needed.has(key)) continue;
+			managed.motions.delete(key);
+			managed.motionLoads.delete(key);
 		}
 	}
 
@@ -967,14 +1485,8 @@ export class SceneManager {
 				managed.animator = new SdpAnimator(instance, motionPack, colliders);
 				managed.spring = new SpringBoneSolver(instance, currentSlot.rig.spring, colliders);
 
-				if (isDanceMotion) {
-					managed.motionKey = "";
-					this.loadCustomDanceForSlot(
-						managed,
-						currentSlot.motion,
-						currentSlot.rig.danceRigTarget ?? "body",
-					);
-				}
+				// The new body has to be given its motion again.
+				managed.motionKey = "";
 
 				// Ensure current slot clip is valid on the active motion source
 				// (avoid clobbering a deep-linked cross-motion clip before its motion pack finishes downloading)
@@ -1028,104 +1540,6 @@ export class SceneManager {
 					status: "error",
 					error: message,
 				});
-			}
-		})();
-	}
-
-	private loadCustomDanceForSlot(
-		managed: ManagedSlot,
-		danceId: string,
-		danceRigTarget: "body" | "companion" | "both" = "body",
-	): void {
-		managed.motionAbort?.abort();
-		const abort = new AbortController();
-		managed.motionAbort = abort;
-
-		void (async () => {
-			try {
-				const source = await loadDanceSource(danceId);
-				if (abort.signal.aborted || this.disposed) return;
-				if (!source || !managed.instance || !managed.animator) return;
-
-				const retargeted = retargetDanceToInstance(source, managed.instance, danceRigTarget);
-				managed.animator.setCustomDance(retargeted);
-				this.publishSlotRuntimeMeta(managed);
-				const freshState = useStudioStore.getState();
-				const freshSlot = freshState.slots.find((s) => s.id === managed.id);
-				if (freshSlot) {
-					managed.animator.evaluate(
-						freshState.timeline.time,
-						freshSlot,
-						freshState.timeline.chainSequence,
-						0,
-					);
-					managed.spring?.setAnimatedPaths(managed.animator.getActivelyAnimatedBones());
-					managed.spring?.warmup(12, true);
-				}
-			} catch (err) {
-				if (abort.signal.aborted || this.disposed) return;
-				console.warn(`[SceneManager] Failed loading custom dance ${danceId}:`, err);
-			}
-		})();
-	}
-
-	private loadMotionPackForSlot(
-		managed: ManagedSlot,
-		motionId: string,
-		stateSnapshot: ReturnType<typeof useStudioStore.getState>,
-	): void {
-		managed.motionAbort?.abort();
-		const abort = new AbortController();
-		managed.motionAbort = abort;
-
-		const variant = stateSnapshot.variantMap[motionId];
-		if (!variant) return;
-
-		void (async () => {
-			try {
-				const pack = await fetchSdpPack(
-					motionId,
-					variant.pack,
-					stateSnapshot.manifestVersion,
-					undefined,
-					abort.signal,
-				);
-				if (abort.signal.aborted || this.disposed) return;
-
-				managed.motionPack = pack;
-				if (managed.animator) {
-					managed.animator.setMotionPack(pack);
-					const currentSlot = useStudioStore
-						.getState()
-						.slots.find((s) => s.id === managed.id);
-					const avail = Object.keys(pack.hdr.clips);
-					if (currentSlot && avail.length > 0 && !avail.includes(currentSlot.clip)) {
-						const fallback = pickDefaultIdleClip(motionId, avail);
-						if (fallback) {
-							useStudioStore.setState((s) => ({
-								slots: s.slots.map((sl) =>
-									sl.id === managed.id ? { ...sl, clip: fallback } : sl,
-								),
-							}));
-						}
-					}
-					this.publishSlotRuntimeMeta(managed);
-					const freshState = useStudioStore.getState();
-					const freshSlot = freshState.slots.find((s) => s.id === managed.id);
-					if (freshSlot) {
-						managed.animator.evaluate(
-							freshState.timeline.time,
-							freshSlot,
-							freshState.timeline.chainSequence,
-							0,
-						);
-						managed.spring?.setAnimatedPaths(managed.animator.getActivelyAnimatedBones());
-						managed.spring?.warmup(12, freshSlot.motion !== freshSlot.actor);
-					}
-				}
-			} catch (err) {
-				if (abort.signal.aborted || this.disposed) return;
-				console.warn(`[SceneManager] Failed loading motion pack ${motionId}:`, err);
 			}
 		})();
 	}
@@ -1191,23 +1605,18 @@ export class SceneManager {
 		const dirEndSig = [
 			d.drawerOpen ? 1 : 0,
 			d.durationSec ?? "auto",
-			...d.danceCues.map((c) => `${c.startSec + c.durationSec}`),
-			...Object.values(d.slotKeyframes).flatMap((l) => l.map((k) => k.t)),
-			...Object.values(d.propKeyframes).flatMap((l) => l.map((k) => k.t)),
-			...d.cameraKeyframes.map((k) => k.t),
-			...d.stageKeyframes.map((k) => k.t),
-			...d.fxKeyframes.map((k) => k.t),
-			...d.markers.map((m) => m.t),
+			d.durationFixed,
+			...directorEndTimes(d),
 		].join(",");
 
 		const key = `${activeSlot.id}|${activeSlot.motion}|${activeSlot.clip}|${activeSlot.clipChain.join(",")}|${state.timeline.chainSequence}|${managed.motionPack?.variantId ?? ""}|${managed.animator.getCustomDance()?.danceId ?? ""}|${activeSlot.walkPath.enabled ? 1 : 0}|${activeSlot.walkPath.waypoints.length}|${activeSlot.walkPath.speed}|${activeSlot.walkPath.loopMode}|${dirEndSig}`;
 		if (key === this.lastDurationKey) return;
 		this.lastDurationKey = key;
 
-		const baseDuration = managed.animator.getTotalDuration(
-			activeSlot,
-			state.timeline.chainSequence,
-		);
+		// Clips on the track say how long it is. Whichever one is playing mustn't change that.
+		const baseDuration = d.danceCues.some((c) => c.slotId === activeSlot.id)
+			? 0
+			: managed.animator.getTotalDuration(activeSlot, state.timeline.chainSequence);
 		const duration = computeDirectorDuration(
 			state.slots,
 			state.activeId,
@@ -1362,27 +1771,24 @@ export class SceneManager {
 			// Restore spring overrides before fresh clip sampling
 			managed.spring?.restoreBasePose();
 
-			// Director choreography cue resolution (in empty gaps on a track with cues, return cleanly to native idle)
-			const hasSlotCues = state.director.danceCues.some((c) => c.slotId === slot.id);
-			const dirEval = evaluateDirectorForSlot(slot.id, state.director, globalTime);
-			const inDirectorGap = hasSlotCues && !dirEval.activeCue;
-			const effectiveTime = dirEval.activeCue ? dirEval.cueLocalTime : globalTime;
+			const { motionId, evaluation, inGap } = this.motionAt(slot, state, globalTime);
+			this.applyMotion(managed, slot, state, motionId);
+			const cue = evaluation.activeCue;
 
-			// Wrap time cleanly for secondary slots & non-looping director cues
-			const slotDur = managed.animator.getTotalDuration(slot, state.timeline.chainSequence);
-			let slotTime = effectiveTime;
-			if (dirEval.activeCue && slotDur > 0) {
-				slotTime = dirEval.cueLoop
-					? effectiveTime % Math.max(slotDur, 1 / 30)
-					: Math.min(effectiveTime, slotDur);
-			} else if ((inDirectorGap || slot.id !== state.activeId) && slotDur > 0) {
-				slotTime = state.timeline.loop
-					? effectiveTime % Math.max(slotDur, 1 / 30)
-					: Math.min(effectiveTime, slotDur);
+			// The clip to play stands in for the character's own while the timeline is in charge.
+			let playing = slot;
+			if (cue) {
+				playing = { ...slot, clip: cue.clip, clipChain: cue.chain ?? [] };
+			} else if (inGap) {
+				const clips = managed.instance.pack
+					? Object.keys(managed.instance.pack.hdr.clips)
+					: managed.instance.glbAnimations.map((c) => c.name);
+				playing = { ...slot, clip: pickDefaultIdleClip(slot.actor, clips), clipChain: [] };
 			}
+			const chainSequence = playing === slot && state.timeline.chainSequence;
 
 			// Determine timeScale (walk cadence OR beat-sync tempo lock for custom dances)
-			const activeDance = inDirectorGap ? null : managed.animator.getCustomDance();
+			const activeDance = isCustomDanceId(motionId) ? managed.animator.getCustomDance() : null;
 			const useAutoGait = walkSample.active && slot.walkPath.autoGait;
 			let timeScale = 1;
 			if (useAutoGait) {
@@ -1391,37 +1797,32 @@ export class SceneManager {
 				timeScale = computeBeatSyncRate(activeDance.bpm, activeSongBpm);
 			}
 
-			// Reset spring physics cleanly whenever clip/motion/facing/mirror changes
-			let directorClipOverride: string | undefined;
+			// Repeat the clip for as long as it's wanted. A walk's steps repeat by themselves.
+			let slotTime = cue ? evaluation.cueLocalTime : globalTime;
 			if (!useAutoGait) {
-				if (dirEval.activeCue && !isCustomDanceId(dirEval.activeCue.motionId)) {
-					directorClipOverride = dirEval.activeCue.clip;
-				} else if (inDirectorGap) {
-					const actorClips = managed.instance.pack
-						? Object.keys(managed.instance.pack.hdr.clips)
-						: managed.instance.glbAnimations.map((c) => c.name);
-					directorClipOverride =
-						pickDefaultIdleClip(slot.actor, actorClips) || actorClips[0] || "idle";
-				}
+				const loopSec = Math.max(
+					managed.animator.getTotalDuration(playing, chainSequence) / timeScale,
+					1 / 30,
+				);
+				const isActive = slot.id === state.activeId;
+				const loops = cue ? evaluation.cueLoop : inGap || isActive || state.director.drawerOpen || state.timeline.loop;
+				// Outside Director the timeline is one loop of the active character's clip, up to its very last frame.
+				const wholeTimeline = playing === slot && isActive && state.timeline.duration <= loopSec + 1e-3;
+				if (!wholeTimeline) slotTime = loops ? slotTime % loopSec : Math.min(slotTime, loopSec - 1e-3);
 			}
-			const resolvedClipOverride = useAutoGait
-				? walkSample.recommendedClip
-				: directorClipOverride;
-			const effectiveMotionId = dirEval.activeCue
-				? dirEval.activeCue.motionId
-				: inDirectorGap
-					? slot.actor
-					: slot.motion;
-			const clipKey = `${effectiveMotionId}|${resolvedClipOverride ?? slot.clip}|${slot.clipChain.join(",")}|${slot.rig.alignFront}|${slot.rig.mirror ? 1 : 0}|${slot.rig.danceRigTarget ?? "body"}`;
+
+			// Reset spring physics cleanly whenever clip/motion/facing/mirror changes
+			const clipOverride = useAutoGait ? walkSample.recommendedClip : undefined;
+			const clipKey = `${motionId}|${clipOverride ?? playing.clip}|${playing.clipChain.join(",")}|${slot.rig.alignFront}|${slot.rig.mirror ? 1 : 0}|${slot.rig.danceRigTarget ?? "body"}`;
 			const clipChanged = managed.lastClipKey !== clipKey;
 			managed.lastClipKey = clipKey;
 
-			const isCross = effectiveMotionId !== slot.actor || Boolean(activeDance);
+			const isCross = motionId !== slot.actor || Boolean(activeDance);
 			const evalDt = clipChanged || warmupPhysics ? 0 : dtSec;
 			const lookAtWorld = this.resolveLookAtWorld(slot);
 
-			managed.animator.evaluate(slotTime, slot, state.timeline.chainSequence, evalDt, {
-				clipOverride: resolvedClipOverride,
+			managed.animator.evaluate(slotTime, playing, chainSequence, evalDt, {
+				clipOverride,
 				timeScale,
 				lookAtWorld,
 				groundAt: has3DStage ? groundFn : undefined,
@@ -1521,24 +1922,40 @@ export class SceneManager {
 			return;
 		}
 
+		const item = selectedSceneItem(state);
+		const cam = selectedCamera(state);
+		// Lamps only move, and cameras don't scale.
+		const movesOnly = item?.kind === "light" || (cam && mode === "scale");
 		const threeMode =
-			mode === "move" ? "translate" : mode === "rotate" ? "rotate" : "scale";
+			mode === "move" || movesOnly ? "translate" : mode === "rotate" ? "rotate" : "scale";
 		if (this.transformControls.mode !== threeMode) {
 			this.transformControls.setMode(threeMode);
 		}
 
 		let targetObj: THREE.Object3D | null = null;
-		let kind: "slot" | "prop" | null = null;
+		let kind: "slot" | "prop" | "item" | "camera" | null = null;
 		let id: number | string | null = null;
 
-		if (state.selectedProp) {
+		if (cam) {
+			targetObj = cam.vmd ? null : this.cameraBodies.getObject(cam.id);
+			kind = "camera";
+			id = cam.id;
+		}
+		if (item) {
+			targetObj = this.sceneItems.getObject(item.id);
+			if (targetObj) {
+				kind = "item";
+				id = item.id;
+			}
+		}
+		if (!targetObj && !cam && state.selectedProp) {
 			targetObj = this.propManager.getPropObject(state.selectedProp);
 			if (targetObj) {
 				kind = "prop";
 				id = state.selectedProp;
 			}
 		}
-		if (!targetObj) {
+		if (!targetObj && !cam) {
 			const managed = this.managedSlots.get(state.activeId);
 			if (managed) {
 				targetObj = managed.slotGroup;
@@ -1583,7 +2000,23 @@ export class SceneManager {
 		];
 
 		const store = useStudioStore.getState();
-		if (this.gizmoTargetKind === "slot" && typeof this.gizmoTargetId === "number") {
+		if (this.gizmoTargetKind === "item") {
+			const item = store.director.items.find((i) => i.id === this.gizmoTargetId);
+			if (!item || !isSceneItem(item)) return;
+			const t = store.timeline.time;
+			const now = evaluateItemPose<Record<string, number>>(item, t);
+			store.poseDirectorItem(item.id, poseFromObject(item, obj, this.transformControls.mode, now), t);
+		} else if (this.gizmoTargetKind === "camera") {
+			const t = store.timeline.time;
+			const cam = store.director.cameras.find((c) => c.id === this.gizmoTargetId);
+			const now = cam && evaluateCamera(cam, t, this.followTrack);
+			if (!now) return;
+			const next =
+				this.transformControls.mode === "rotate"
+					? withCameraAngles(now, anglesFromQuaternion(obj.quaternion))
+					: withCameraPosition(now, pos);
+			store.poseDirectorCamera(cam.id, this.withoutRide(cam, next), t);
+		} else if (this.gizmoTargetKind === "slot" && typeof this.gizmoTargetId === "number") {
 			store.setSlotTransform(this.gizmoTargetId, {
 				position: pos,
 				rotation: rot,
@@ -1771,8 +2204,11 @@ export class SceneManager {
 		height: number,
 		transparent: boolean,
 		solidColor?: string,
+		asSeen = false,
 	): Promise<void> {
 		const state = useStudioStore.getState();
+		await mediaPlayback.ready(state.director.items);
+		await Promise.all([...this.managedSlots.values()].flatMap((m) => [...m.motionLoads.values()]));
 		const currentSize = this.renderer.getSize(new THREE.Vector2());
 
 		this.savedCapture = {
@@ -1787,7 +2223,10 @@ export class SceneManager {
 			gridVisible: state.stage.floorGrid,
 			shadowVisible: state.stage.shadow,
 			wasPlaying: state.timeline.playing,
+			cameraPosition: this.camera.position.clone(),
+			cameraTarget: this.controls.target.clone(),
 		};
+		this.captureAsSeen = asSeen;
 
 		this.capturing = true;
 		this.captureTransparent = transparent;
@@ -1795,6 +2234,7 @@ export class SceneManager {
 		// Hide editor overlays cleanly during export
 		this.skeletonOverlay.setVisible(false);
 		this.transformHelper.visible = false;
+		this.cameraBodies.group.visible = false;
 		this.pathDraw.syncOverlay(undefined, false, true);
 
 		if (transparent) {
@@ -1826,30 +2266,25 @@ export class SceneManager {
 		const beatClock = computeBeatClock(timeSec, beatBpm, state.beatSync.offsetSec);
 		const trackPt = this.getTrackedWorldPoint(state);
 
-		if (state.director.cameraTrackEnabled && state.director.cameraKeyframes.length > 0) {
-			const pose = evaluateDirectorCameraTrack(state.director.cameraKeyframes, timeSec);
-			if (pose) {
-				this.camera.position.set(pose.position[0], pose.position[1], pose.position[2]);
-				this.controls.target.set(pose.target[0], pose.target[1], pose.target[2]);
-				this.camera.lookAt(this.controls.target);
-				if (Math.abs(this.camera.fov - pose.fov) > 0.01) {
-					this.camera.fov = pose.fov;
-					this.camera.updateProjectionMatrix();
-				}
-				this.cameraRig.captureBase(this.camera, this.controls);
-			}
+		if (!this.captureAsSeen) {
+			const pose = evaluateLiveCamera(state.director, timeSec, this.followTrack);
+			this.viewFov = pose?.fov ?? null;
+			this.viewRoll = pose?.roll ?? 0;
+			if (pose) this.placeCamera(pose);
 		}
 
 		this.cameraRig.apply(
 			timeSec,
 			state.timeline.duration,
 			beatClock.pulse,
-			state.stage.cameraRig,
+			this.rigWithLens(state.stage.cameraRig),
 			this.camera,
 			this.controls,
 			trackPt,
 			true,
 		);
+		if (this.viewRoll !== 0) this.camera.rotateZ(-this.viewRoll * DEG2RAD);
+		this.shakeView(state, timeSec, beatClock.pulse);
 		this.applyDirectorStageOverrides(state, timeSec);
 		const effectiveFx = evaluateStageFxTrack(
 			state.director.fxKeyframes,
@@ -1864,6 +2299,14 @@ export class SceneManager {
 			this.camera,
 			this.captureTransparent,
 		);
+
+		await mediaPlayback.stepTo(state.director.items, timeSec);
+		this.sceneItems.update(state.director, timeSec, {
+			beatPulse: beatClock.pulse,
+			selectedId: null,
+			editing: false,
+			eye: this.camera.position,
+		});
 
 		this.renderer.render(this.scene, this.camera);
 		return this.renderer.domElement;
@@ -1890,11 +2333,19 @@ export class SceneManager {
 		this.updateGalleryBackgroundFit(saved.width, saved.height);
 		this.lastBgSig = "";
 		this.lastFrameMs = performance.now();
+
+		// Hand the viewport back as it was, whatever the export's cameras did meanwhile.
+		this.camera.position.copy(saved.cameraPosition);
+		this.controls.target.copy(saved.cameraTarget);
+		this.cameraRig.captureBase(this.camera, this.controls);
 	}
 
 	// ─── Cleanup & Disposal ─────────────────────────────────────────────────────
 
 	private clearSlotInstance(managed: ManagedSlot): void {
+		// Dances are fitted to one body, so they go with it.
+		managed.motions.clear();
+		managed.motionLoads.clear();
 		if (managed.spring) {
 			managed.spring.dispose();
 			managed.spring = null;
@@ -1914,7 +2365,6 @@ export class SceneManager {
 
 	private disposeManagedSlot(managed: ManagedSlot): void {
 		managed.actorAbort?.abort();
-		managed.motionAbort?.abort();
 		this.clearSlotInstance(managed);
 		managed.slotGroup.removeFromParent();
 	}
@@ -1934,6 +2384,8 @@ export class SceneManager {
 		this.pickupDrag.dispose();
 		this.pathDraw.dispose();
 		this.stageFx.dispose();
+		this.sceneItems.dispose();
+		this.cameraBodies.dispose();
 		this.stageManager.dispose(this.scene);
 		this.propManager.dispose();
 		this.skeletonOverlay.dispose();

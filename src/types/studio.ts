@@ -52,9 +52,12 @@ export type RootMode = "ground-scaled" | "prop-locked";
 export type DanceRigTarget = "body" | "companion" | "both";
 export type AlignFrontMode = "clip" | "character";
 export type PartSourceKind = "actorA" | "motionB" | "donorC" | "hidden";
-export type ExportFormat = "still" | "gif" | "png" | "mp4" | "webm";
-export type ExportAspect = "free" | "1:1" | "4:3" | "16:9" | "9:16" | "custom";
+export type ExportFormat = "still" | "gif" | "png" | "mp4" | "webm" | "wav";
+export type ExportAspect = "free" | "1:1" | "4:3" | "4:5" | "16:9" | "9:16" | "custom";
 export type GifQuality = "fast" | "balanced" | "crisp";
+export type GifColors = 256 | 128 | 64 | 32 | 16 | 8;
+/** How in-between colours are faked: not at all, in a regular dot pattern, or by spreading the error. */
+export type GifDither = "none" | "pattern" | "smooth";
 
 export type Vec3 = [number, number, number];
 
@@ -240,6 +243,7 @@ export interface DirectorDanceCue {
 	durationSec: number;
 	motionId: string; // NKAS variantId or "dance:..."
 	clip: string;
+	chain?: string[]; // several clips played back to back as one, instead of `clip`
 	label?: string;
 	speed?: number; // 0.25..2.5 (default 1)
 	offsetSec?: number; // trim start offset into clip/dance
@@ -266,15 +270,184 @@ export interface PropTransformKeyframe {
 	ease: KeyframeEase;
 }
 
-export interface DirectorCameraKeyframe {
-	id: string;
-	t: number; // seconds
-	label: string;
+export interface CameraPose {
 	position: Vec3;
 	target: Vec3;
 	fov: number;
+	roll?: number; // degrees, clockwise tilt of the frame
+}
+
+export interface DirectorCameraKeyframe extends CameraPose {
+	id: string;
+	t: number; // seconds
+	label: string;
 	ease: KeyframeEase;
 }
+
+/** One key of an MMD camera motion, kept in MMD's own orbit form so its easing stays exact. */
+export interface VmdCameraFrame {
+	frame: number; // 30 fps
+	distance: number;
+	center: Vec3;
+	rotation: Vec3; // radians
+	fov: number;
+	interp: number[]; // 24 bytes: x, y, z, rotation, distance, fov as [x1, x2, y1, y2]
+}
+
+export interface VmdCameraTrack {
+	fileName: string;
+	frames: VmdCameraFrame[];
+	startSec: number;
+	scale: number; // studio units per MMD unit
+	offset: Vec3;
+}
+
+export interface DirectorCamera {
+	id: string;
+	name: string;
+	color: string;
+	/** Where it stands without keyframes. `null` until it has been placed. */
+	pose: CameraPose | null;
+	keyframes: DirectorCameraKeyframe[];
+	vmd: VmdCameraTrack | null;
+	/** What it keeps in the middle of the picture, wherever that goes. */
+	track: CameraTrackTarget | null;
+	/** Set while the camera also travels with what it tracks: where that stood when this was turned on. */
+	rideFrom: Vec3 | null;
+	shake: number; // 0..1 handheld sway
+	beatShake: number; // 0..1 kick on every beat
+}
+
+export type CameraTrackTarget =
+	| { kind: "slot"; slotId: number; part: "head" | "body" }
+	| { kind: "prop"; propId: string }
+	| { kind: "item"; itemId: string };
+
+/** From `t` on, the live picture comes from `cameraId`. */
+export interface DirectorCameraCut {
+	id: string;
+	t: number;
+	cameraId: string;
+	blendSec: number; // 0 = hard cut
+}
+
+/** What the viewport looks through. Video exports always follow the live cuts. */
+export type CameraView = { kind: "live" } | { kind: "free" } | { kind: "camera"; id: string };
+
+export interface ItemKeyframe<P> {
+	id: string;
+	t: number;
+	ease: KeyframeEase;
+	pose: P;
+}
+
+interface DirectorItemBase<K extends string, P> {
+	id: string;
+	kind: K;
+	name: string;
+	visible: boolean;
+	startSec: number;
+	durationSec: number | null; // null = until the end of the timeline
+	pose: P;
+	keyframes: ItemKeyframe<P>[];
+}
+
+// Poses are type aliases (not interfaces) so they satisfy `Record<string, number>`.
+export type LightPose = {
+	x: number;
+	y: number;
+	z: number;
+	tx: number;
+	ty: number;
+	tz: number;
+	intensity: number;
+};
+/** Percentages of the output frame. */
+export type OverlayPose = { x: number; y: number; size: number; rotation: number; opacity: number };
+export type ScreenPose = {
+	x: number;
+	y: number;
+	z: number;
+	rx: number;
+	ry: number;
+	rz: number;
+	size: number;
+	opacity: number;
+};
+export type SoundPose = { volume: number };
+
+export type LightKind = "spot" | "point" | "sun";
+export type TextFont = "display" | "sans" | "book" | "serif" | "mono";
+
+export interface LightItem extends DirectorItemBase<"light", LightPose> {
+	light: LightKind;
+	color: string;
+	range: number;
+	angle: number; // degrees from the middle of the cone to its edge
+	soft: number; // 0..1
+	beam: number; // 0..1 visible shaft
+	strobe: number; // 0..1 flash on the beat
+	onCast: boolean;
+	onStage: boolean;
+}
+
+export interface TextItem extends DirectorItemBase<"text", OverlayPose> {
+	text: string;
+	font: TextFont;
+	align: "left" | "center" | "right";
+	color: string;
+	stroke: string;
+	strokeWidth: number; // share of the letter height
+	fadeIn: number;
+	fadeOut: number;
+}
+
+export interface ImageItem extends DirectorItemBase<"image", OverlayPose> {
+	mediaId: string;
+	fadeIn: number;
+	fadeOut: number;
+}
+
+export interface VideoItem extends DirectorItemBase<"video", OverlayPose> {
+	mediaId: string;
+	offsetSec: number;
+	loop: boolean;
+	volume: number;
+	fadeIn: number;
+	fadeOut: number;
+}
+
+export interface ScreenItem extends DirectorItemBase<"screen", ScreenPose> {
+	mediaId: string;
+	media: "image" | "video";
+	offsetSec: number;
+	loop: boolean;
+	volume: number;
+}
+
+export interface SoundItem extends DirectorItemBase<"sound", SoundPose> {
+	mediaId: string;
+	offsetSec: number;
+	loop: boolean;
+	fadeIn: number;
+	fadeOut: number;
+}
+
+export type OverlayItem = TextItem | ImageItem | VideoItem;
+export type DirectorItem = LightItem | OverlayItem | ScreenItem | SoundItem;
+
+export type DirectorSelection =
+	| { kind: "cue"; id: string }
+	| { kind: "slotKf"; slotId: number; id: string }
+	| { kind: "propKf"; propId: string; id: string }
+	| { kind: "camera"; id: string }
+	| { kind: "camKf"; cameraId: string; id: string }
+	| { kind: "cut"; id: string }
+	| { kind: "item"; id: string }
+	| { kind: "itemKf"; itemId: string; id: string }
+	| { kind: "stageKf"; id: string }
+	| { kind: "fxKf"; id: string }
+	| { kind: "marker"; id: string };
 
 export interface StageKeyframe {
 	id: string;
@@ -311,13 +484,21 @@ export interface DirectorState {
 	drawerOpen: boolean;
 	/** Optional fixed timeline length in seconds (null = auto-fit from active clips/cues/keyframes) */
 	durationSec: number | null;
+	/** The user set the length, so it holds even when something in the scene runs longer. */
+	durationFixed: boolean;
 	autoKeyframe: boolean;
 	snap: boolean;
+	/** Off = the live picture ignores cameras and uses the free viewport angle */
 	cameraTrackEnabled: boolean;
 	danceCues: DirectorDanceCue[];
 	slotKeyframes: Record<number, SlotTransformKeyframe[]>;
 	propKeyframes: Record<string, PropTransformKeyframe[]>;
-	cameraKeyframes: DirectorCameraKeyframe[];
+	cameras: DirectorCamera[];
+	cameraCuts: DirectorCameraCut[];
+	items: DirectorItem[];
+	/** Brightness of the cast / stage before added lights (0..1.5) */
+	castLight: number;
+	stageLight: number;
 	stageKeyframes: StageKeyframe[];
 	fxKeyframes: StageFxKeyframe[];
 	markers: TimelineMarker[];
@@ -526,15 +707,28 @@ export interface ExportSettings {
 	aspect: ExportAspect;
 	customWidth: number;
 	customHeight: number;
+	/** Pixels along the shorter side, so 1080 is 1920×1080 in 16:9. */
 	resolution: "original" | number;
-	fps: 15 | 24 | 30 | 60;
+	fps: number;
 	background: "stage" | "transparent" | "solid";
 	solidColor: string;
 	alphaCutoff: number;
 	quality: GifQuality;
 	showViewfinder: boolean;
 	includeAudio: boolean;
+	format: ExportFormat;
+	/** Without the extension. Empty picks a name. */
+	fileName: string;
+	/** Times the animation runs in the file. Director scenes always run once. */
+	loops: number;
+	gifColors: GifColors;
+	gifDither: GifDither;
+	/** Times a GIF plays before it stops. 0 is forever. */
+	gifPlays: number;
 }
+
+/** What's being exported: one character's animation, or a scene made in Director. */
+export type ExportSubject = "character" | "director";
 
 export interface ViewportMetrics {
 	width: number;
@@ -552,6 +746,11 @@ export interface PoseExportJson {
 	rig: RigSettings;
 }
 
+/** Director state from a scene file, which may predate multiple cameras. */
+export type SavedDirectorState = Partial<DirectorState> & {
+	cameraKeyframes?: DirectorCameraKeyframe[];
+};
+
 export interface SceneExportJson {
 	schema: "enikk-chibi-scene/v1";
 	exportedAt: string;
@@ -559,7 +758,7 @@ export interface SceneExportJson {
 	props: Omit<MountedProp, "status" | "error">[];
 	stage: StageSettings;
 	timeline: Pick<TimelineState, "time" | "trimStart" | "trimEnd" | "speed" | "loop" | "chainSequence">;
-	director?: DirectorState;
+	director?: SavedDirectorState;
 }
 
 export interface LocalModelEntry {
@@ -578,11 +777,22 @@ export type FormationPresetId =
 	| "circle";
 
 export interface CaptureFrameCallbacks {
-	beginCapture: (width: number, height: number, transparent: boolean, solidColor?: string) => Promise<void>;
+	/** `asSeen` keeps the current viewport angle instead of following the live camera cuts. */
+	beginCapture: (
+		width: number,
+		height: number,
+		transparent: boolean,
+		solidColor?: string,
+		asSeen?: boolean,
+	) => Promise<void>;
 	sampleAndRender: (timeSec: number, dtSec: number) => Promise<HTMLCanvasElement>;
 	endCapture: () => void;
 	getViewportCanvas: () => HTMLCanvasElement | null;
 	fitCrop: () => void;
 	applyCameraPreset: (preset: CameraPreset) => void;
 	getCameraSnapshot?: () => { position: Vec3; target: Vec3; fov: number } | null;
+	/** Where a camera tracking this would aim now. `null` if it isn't there. */
+	getTrackPoint?: (target: CameraTrackTarget) => Vec3 | null;
+	/** The same angle, moved so the whole cast fits in the export frame. */
+	fitCast?: (from: CameraPose) => CameraPose;
 }

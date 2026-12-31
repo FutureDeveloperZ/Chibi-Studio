@@ -23,6 +23,7 @@ import type {
 	Stage3DSettings,
 	Vec3,
 } from "../types/studio";
+import { lightStageObject, STAGE_LIGHT_GLSL, stageLightUniforms } from "./StageLighting";
 
 const MAX_STAGE_BYTES = 250 * 1024 * 1024;
 const DEG2RAD = Math.PI / 180;
@@ -138,6 +139,7 @@ uniform mat4 toneCorrect;
 varying vec2 vUv0, vUv1, vUv2;
 varying vec4 vCol;
 varying vec3 vRad, vWorld;
+${STAGE_LIGHT_GLSL}
 void main() {
 	vec4 d = vec4(1.0);
 #ifdef HAS_MAP
@@ -162,6 +164,7 @@ void main() {
 #ifdef ALPHA_TEST
 	if (c.a < 0.5) discard;
 #endif
+	if (skyDistance == 0.0) c.rgb = stLitStage(c.rgb, d.rgb * 0.75 + 0.06, vec3(0.0), vWorld);
 	vec3 toEye = cameraPosition - vWorld;
 	float dist = skyDistance > 0.0 ? skyDistance : length(toEye);
 	float f = clamp((dist - fogParams.x) / max(fogParams.y - fogParams.x, 1e-3), 0.0, 1.0);
@@ -746,6 +749,7 @@ export class StageManager {
 
 	// Shared uniforms for community baked-light 3D stages + equirect skybox
 	private readonly dsUniforms = {
+		...stageLightUniforms,
 		radScale: { value: 4 },
 		exposure: { value: 1 },
 		shoulder: { value: 0 },
@@ -842,6 +846,7 @@ export class StageManager {
 				this.stageRoot = built;
 				this.baseScale = 1;
 				this.baseOffset.set(0, 0, 0);
+				lightStageObject(built);
 				this.stagePivot.add(built);
 				this.applySettings(settings, scene);
 				onStatus?.({
@@ -919,6 +924,7 @@ export class StageManager {
 				}
 
 				this.stageRoot = loadedObj;
+				lightStageObject(loadedObj);
 				this.stagePivot.add(loadedObj);
 				this.applySettings(settings, scene);
 				onStatus?.({
@@ -972,6 +978,7 @@ export class StageManager {
 			}
 
 			this.stageRoot = loadedObj;
+			lightStageObject(loadedObj);
 			this.stagePivot.add(loadedObj);
 			this.applySettings(settings, scene);
 			onStatus?.({ status: "ready", error: undefined });

@@ -22,6 +22,7 @@ import { deleteUserDanceRecord } from "../services/customAssetStore";
 import { CommunityDanceLibrary } from "./CommunityDanceLibrary";
 import { DanceRigTargetBar } from "./ModelParts";
 import { jukeboxStreamUrl, useAudioStore } from "../store/useAudioStore";
+import { addClips } from "../services/directorActions";
 import { useStudioStore } from "../store/useStudioStore";
 import type { CustomDanceEntry, WalkPathLoopMode } from "../types/studio";
 
@@ -93,35 +94,15 @@ export function DanceBrowser() {
 		);
 	}, [userDances, query]);
 
+	const queueDance = (slotIds: number[], dance: CustomDanceEntry) =>
+		addClips(slotIds, [
+			{ motionId: dance.id, clip: dance.name, label: dance.name, seconds: Math.max(1.2, dance.duration || 4) },
+		]);
+
 	const applyDanceToActive = (dance: CustomDanceEntry) => {
 		if (!activeSlot) return;
-		const st = useStudioStore.getState();
-		if (st.director.drawerOpen) {
-			const slotCues = st.director.danceCues.filter((c) => c.slotId === activeSlot.id);
-			const endOfLast = slotCues.reduce(
-				(max, c) => Math.max(max, c.startSec + c.durationSec),
-				0,
-			);
-			const startSec =
-				slotCues.length > 0
-					? Number(endOfLast.toFixed(2))
-					: st.timeline.playing
-						? 0
-						: Number(Math.max(0, st.timeline.time).toFixed(2));
-			st.addDirectorDanceCue({
-				slotId: activeSlot.id,
-				startSec,
-				durationSec: Number(Math.max(1.2, Math.min(dance.duration || 4, 15)).toFixed(2)),
-				motionId: dance.id,
-				clip: dance.name,
-				label: dance.name,
-				speed: 1,
-				offsetSec: 0,
-				loop: true,
-				blendSec: 0.2,
-			});
-			st.seekTimeline(startSec);
-			updateTimeline({ playing: true });
+		if (useStudioStore.getState().director.drawerOpen) {
+			queueDance([activeSlot.id], dance);
 			return;
 		}
 		setSlotMotion(activeSlot.id, dance.id, dance.name);
@@ -129,6 +110,10 @@ export function DanceBrowser() {
 	};
 
 	const applyDanceToSquad = (dance: CustomDanceEntry) => {
+		if (useStudioStore.getState().director.drawerOpen) {
+			queueDance(slots.map((s) => s.id), dance);
+			return;
+		}
 		for (const slot of slots) {
 			setSlotMotion(slot.id, dance.id, dance.name);
 		}

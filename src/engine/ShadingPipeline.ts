@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { ParsedChibiInstance } from "../types/sdp";
 import type { ShadingMode, StageSettings } from "../types/studio";
+import { addStageLighting, STAGE_LIGHT_GLSL, stageLightUniforms } from "./StageLighting";
 
 interface MeshShadingRecord {
 	original: THREE.Material | THREE.Material[];
@@ -22,6 +23,7 @@ const ANIME_CEL_VERTEX = /* glsl */ `
 
 varying vec2 vUv;
 varying vec3 vWorldNormal;
+varying vec3 vWorldPos;
 varying vec3 vViewDir;
 
 void main() {
@@ -36,6 +38,7 @@ void main() {
 	#include <skinning_vertex>
 
 	vec4 worldPos = modelMatrix * vec4(transformed, 1.0);
+	vWorldPos = worldPos.xyz;
 	vWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
 	vViewDir = normalize(cameraPosition - worldPos.xyz);
 
@@ -56,8 +59,9 @@ uniform float uAlphaTest;
 
 varying vec2 vUv;
 varying vec3 vWorldNormal;
+varying vec3 vWorldPos;
 varying vec3 vViewDir;
-
+${STAGE_LIGHT_GLSL}
 // Soft filmic shoulder to prevent bright anime highlights from clipping harshly
 vec3 filmicCurve(vec3 x) {
 	const float m = 0.22;
@@ -112,6 +116,7 @@ void main() {
 	// Gentle exposure & anime tonal polish
 	vec3 exposed = color * uExposure;
 	color = mix(exposed, filmicCurve(exposed), 0.42);
+	color = stLitCast(color, N, vWorldPos);
 
 	gl_FragColor = vec4(color, texel.a);
 	#include <colorspace_fragment>
@@ -151,11 +156,11 @@ function makeUnlitMaterial(orig: THREE.Material): THREE.Material {
 	if (orig instanceof THREE.MeshBasicMaterial) {
 		orig.toneMapped = false;
 		if (orig.map) orig.map.colorSpace = THREE.SRGBColorSpace;
-		return orig;
+		return addStageLighting(orig, "cast");
 	}
 	const props = extractMaterialProps(orig);
 	if (props.map) props.map.colorSpace = THREE.SRGBColorSpace;
-	return new THREE.MeshBasicMaterial({
+	const mat = new THREE.MeshBasicMaterial({
 		map: props.map,
 		color: props.color,
 		side: props.side,
@@ -164,12 +169,13 @@ function makeUnlitMaterial(orig: THREE.Material): THREE.Material {
 		alphaTest: props.alphaTest,
 		toneMapped: false,
 	});
+	return addStageLighting(mat, "cast");
 }
 
 function makeSoftLitMaterial(orig: THREE.Material): THREE.MeshStandardMaterial {
 	const props = extractMaterialProps(orig);
 	if (props.map) props.map.colorSpace = THREE.SRGBColorSpace;
-	return new THREE.MeshStandardMaterial({
+	const mat = new THREE.MeshStandardMaterial({
 		map: props.map,
 		color: props.color,
 		roughness: 0.82,
@@ -182,6 +188,7 @@ function makeSoftLitMaterial(orig: THREE.Material): THREE.MeshStandardMaterial {
 		opacity: props.opacity,
 		alphaTest: props.alphaTest,
 	});
+	return addStageLighting(mat, "cast");
 }
 
 function makeAnimeCelMaterial(orig: THREE.Material, stage: StageSettings): THREE.ShaderMaterial {
@@ -194,6 +201,7 @@ function makeAnimeCelMaterial(orig: THREE.Material, stage: StageSettings): THREE
 		transparent: props.transparent,
 		depthWrite: !props.transparent,
 		uniforms: {
+			...stageLightUniforms,
 			uMap: { value: props.map },
 			uHasMap: { value: props.map ? 1.0 : 0.0 },
 			uBaseColor: { value: props.color },

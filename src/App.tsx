@@ -9,6 +9,13 @@ import { RightInspector } from "./components/RightInspector";
 import { TimelineDock } from "./components/TimelineDock";
 import { TopBar } from "./components/TopBar";
 import { Viewport3D } from "./components/Viewport3D";
+import {
+	addCameraFromView,
+	addCharacter,
+	addText,
+	cutToViewedCamera,
+	openLibrary,
+} from "./services/directorActions";
 import { detectTrackBpm } from "./services/beatSync";
 import { fetchNkasCatalog } from "./services/nkasCatalog";
 import { applyUrlStateToStore } from "./services/urlState";
@@ -25,6 +32,18 @@ function isEditableElement(target: EventTarget | null): boolean {
 		target.isContentEditable
 	);
 }
+
+/** Shift+1..6 and friends, the same as the keys shown in the Director's Add menu. */
+const ADD_SHORTCUTS: Record<string, () => void> = {
+	Digit1: addCharacter,
+	Digit2: () => openLibrary("dances"),
+	Digit3: () => openLibrary("motions"),
+	Digit4: () => openLibrary("props"),
+	Digit5: () => openLibrary("gallery"),
+	Digit6: () => useStudioStore.getState().setMusicOpen(true),
+	KeyC: addCameraFromView,
+	KeyT: addText,
+};
 
 export function App() {
 	const theme = useStudioStore((s) => s.theme);
@@ -98,6 +117,10 @@ export function App() {
 			const state = useStudioStore.getState();
 
 			if (e.key === "Escape") {
+				if (state.tetherCameraId) {
+					state.setTetherCamera(null);
+					return;
+				}
 				state.setGizmo("off");
 				state.setPickupMode(false);
 				state.setWalkDrawMode(false);
@@ -143,6 +166,20 @@ export function App() {
 					lower,
 				)
 			) {
+				return;
+			}
+
+			// By physical key: Shift+1 types "!" or something else again, depending on the layout
+			const add = e.shiftKey ? ADD_SHORTCUTS[e.code] : undefined;
+			if (add) {
+				e.preventDefault();
+				add();
+				return;
+			}
+
+			if (lower === "c") {
+				e.preventDefault();
+				cutToViewedCamera();
 				return;
 			}
 

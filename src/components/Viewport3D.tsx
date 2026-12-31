@@ -3,6 +3,7 @@ import {
 	DownloadCloud,
 	FileCode2,
 	Hand,
+	Link2,
 	Loader2,
 	Route,
 	Upload,
@@ -12,9 +13,11 @@ import { getBuiltInDanceMeta, isCustomDanceId } from "../engine/BuiltInDances";
 import { importDanceFile } from "../engine/DanceRetargeter";
 import { SceneManager } from "../engine/SceneManager";
 import { importStage3DFile } from "../engine/StageManager";
+import { addClips } from "../services/directorActions";
 import { useStudioStore } from "../store/useStudioStore";
 import type { PoseExportJson, SceneExportJson } from "../types/studio";
 import { CropOverlay } from "./CropOverlay";
+import { OverlayLayer } from "./director/OverlayLayer";
 import { ViewportToolbar } from "./ViewportToolbar";
 
 interface DropNotice {
@@ -28,11 +31,13 @@ function formatMB(bytes: number): string {
 
 export function Viewport3D() {
 	const canvasHostRef = useRef<HTMLDivElement | null>(null);
+	const rootRef = useRef<HTMLDivElement | null>(null);
 	const dragDepthRef = useRef(0);
 	const noticeTimerRef = useRef<number | null>(null);
 
 	const [isDragOver, setIsDragOver] = useState(false);
 	const [dropNotice, setDropNotice] = useState<DropNotice | null>(null);
+	const [bannerTop, setBannerTop] = useState(84);
 
 	const slots = useStudioStore((s) => s.slots);
 	const activeId = useStudioStore((s) => s.activeId);
@@ -46,9 +51,15 @@ export function Viewport3D() {
 	const walkDrawMode = useStudioStore((s) => s.ui.walkDrawMode);
 	const flyMode = useStudioStore((s) => s.ui.flyMode);
 	const setWalkDrawMode = useStudioStore((s) => s.setWalkDrawMode);
+	const tetherCameraId = useStudioStore((s) => s.tetherCameraId);
+	const tetherCamera = useStudioStore((s) =>
+		s.tetherCameraId ? s.director.cameras.find((c) => c.id === s.tetherCameraId) : undefined,
+	);
+	const setTetherCamera = useStudioStore((s) => s.setTetherCamera);
 	const showViewfinder = useStudioStore((s) => s.exportSettings.showViewfinder);
 	const stageBackground = useStudioStore((s) => s.stage.background);
 	const stage3d = useStudioStore((s) => s.stage.stage3d);
+	const storeNotice = useStudioStore((s) => s.notice);
 
 	const pushNotice = (kind: "ok" | "error", message: string) => {
 		setDropNotice({ kind, message });
@@ -60,6 +71,27 @@ export function Viewport3D() {
 			noticeTimerRef.current = null;
 		}, 3800);
 	};
+
+	useEffect(() => {
+		if (storeNotice) pushNotice(storeNotice.kind, storeNotice.message);
+	}, [storeNotice]);
+
+	useEffect(() => {
+		if (!walkDrawMode && !tetherCameraId) return;
+		const root = rootRef.current;
+		const toolbar = root?.querySelector<HTMLElement>('[role="toolbar"]');
+		if (!root || !toolbar) return;
+		const measure = () => {
+			const rootRect = root.getBoundingClientRect();
+			const barRect = toolbar.getBoundingClientRect();
+			setBannerTop(Math.max(56, Math.round(barRect.bottom - rootRect.top + 8)));
+		};
+		measure();
+		const ro = new ResizeObserver(measure);
+		ro.observe(toolbar);
+		ro.observe(root);
+		return () => ro.disconnect();
+	}, [walkDrawMode, tetherCameraId]);
 
 	useEffect(() => {
 		return () => {
@@ -136,8 +168,15 @@ export function Viewport3D() {
 				pushNotice("ok", `Importing custom dance "${targetFile.name}"…`);
 				const { meta } = await importDanceFile(targetFile);
 				store.addUserDance(meta);
-				store.setSlotMotion(store.activeId, meta.id, meta.name);
-				store.updateTimeline({ playing: true, time: 0 });
+				if (store.director.drawerOpen) {
+					addClips(
+						[store.activeId],
+						[{ motionId: meta.id, clip: meta.name, label: meta.name, seconds: Math.max(1.2, meta.duration) }],
+					);
+				} else {
+					store.setSlotMotion(store.activeId, meta.id, meta.name);
+					store.updateTimeline({ playing: true, time: 0 });
+				}
 				pushNotice("ok", `Playing dance "${meta.name}" (${meta.bpm} BPM) on Slot #${store.activeId}`);
 			} catch (err) {
 				pushNotice("error", err instanceof Error ? err.message : `Failed to import "${targetFile.name}"`);
@@ -278,6 +317,7 @@ export function Viewport3D() {
 
 	return (
 		<div
+			ref={rootRef}
 			className="relative flex-1 min-h-0 w-full overflow-hidden"
 			onDragEnter={handleDragEnter}
 			onDragOver={handleDragOver}
@@ -289,6 +329,8 @@ export function Viewport3D() {
 
 			{/* Floating Top Viewport Toolbar */}
 			<ViewportToolbar />
+
+			<OverlayLayer />
 
 			{/* Export Framing / Viewfinder Overlay */}
 			{showCropOverlay && <CropOverlay />}
@@ -311,20 +353,46 @@ export function Viewport3D() {
 				</div>
 			)}
 
-			{/* Walk Path Drawing Mode Banner */}
-			{walkDrawMode && (
-				<div className="pointer-events-auto absolute top-[84px] left-1/2 z-10 flex max-w-[92%] -translate-x-1/2 items-center gap-2 rounded-[6px] border border-[var(--cyan)] bg-[#07151f]/92 px-3 py-1 text-[11px] font-semibold text-[#e0f2fe] shadow-[0_8px_24px_rgb(0_0_0/45%)] backdrop-blur-md">
-					<Route size={14} className="shrink-0 text-[var(--cyan)]" />
-					<span className="truncate">
-						Click &amp; drag floor to draw walk path · Drag nodes · Right-click remove
-					</span>
-					<button
-						type="button"
-						onClick={() => setWalkDrawMode(false)}
-						className="enikk-btn enikk-btn-sm enikk-btn-accent shrink-0 !min-h-[22px] !px-2 !text-[10.5px]"
-					>
-						Done
-					</button>
+			{/* Mode Banners (Walk Path / Camera Tether) */}
+			{(walkDrawMode || tetherCameraId) && (
+				<div
+					style={{ top: `${bannerTop}px` }}
+					className="pointer-events-none absolute left-1/2 z-10 flex max-w-[92%] -translate-x-1/2 flex-col items-center gap-1.5"
+				>
+					{walkDrawMode && (
+						<div className="pointer-events-auto flex max-w-full items-center gap-2 rounded-[6px] border border-[var(--cyan)] bg-[#07151f]/92 px-3 py-1 text-[11px] font-semibold text-[#e0f2fe] shadow-[0_8px_24px_rgb(0_0_0/45%)] backdrop-blur-md">
+							<Route size={14} className="shrink-0 text-[var(--cyan)]" />
+							<span className="truncate">
+								Click &amp; drag floor to draw walk path · Drag nodes · Right-click remove
+							</span>
+							<button
+								type="button"
+								onClick={() => setWalkDrawMode(false)}
+								className="enikk-btn enikk-btn-sm enikk-btn-accent shrink-0 !min-h-[22px] !px-2 !text-[10.5px]"
+							>
+								Done
+							</button>
+						</div>
+					)}
+
+					{tetherCameraId && (
+						<div
+							role="status"
+							className="pointer-events-auto flex max-w-full items-center gap-2 rounded-[6px] border border-[var(--accent)] bg-[var(--panel-glass)] px-3 py-1 text-[11.5px] font-semibold text-[var(--text)] shadow-[var(--shadow-panel)] backdrop-blur-md"
+						>
+							<Link2 size={14} className="shrink-0 text-[var(--accent)]" />
+							<span className="truncate">
+								Click what {tetherCamera?.name ?? "this camera"} should track
+							</span>
+							<button
+								type="button"
+								onClick={() => setTetherCamera(null)}
+								className="enikk-btn enikk-btn-sm shrink-0 !min-h-[22px] !px-2 !text-[10.5px]"
+							>
+								Cancel
+							</button>
+						</div>
+					)}
 				</div>
 			)}
 

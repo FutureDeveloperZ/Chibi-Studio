@@ -1,19 +1,17 @@
 import {
 	Activity,
 	Box,
-	Camera,
+	Check,
 	ChevronDown,
 	ChevronLeft,
 	ChevronRight,
 	Clapperboard,
-	Copy,
 	Diamond,
-	Eye,
-	EyeOff,
 	Flag,
 	Frame,
 	Magnet,
 	Maximize2,
+	Minus,
 	Music2,
 	Pause,
 	Play,
@@ -25,9 +23,9 @@ import {
 	SkipForward,
 	Sparkles,
 	Trash2,
-	UserPlus,
 } from "lucide-react";
 import {
+	type KeyboardEvent as ReactKeyboardEvent,
 	type MouseEvent as ReactMouseEvent,
 	type PointerEvent as ReactPointerEvent,
 	type WheelEvent as ReactWheelEvent,
@@ -37,13 +35,17 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { BUILT_IN_DANCES, getBuiltInDanceMeta, isCustomDanceId } from "../engine/BuiltInDances";
-import { KEYFRAME_EASES } from "../engine/DirectorEngine";
+import { createPortal } from "react-dom";
+import { getBuiltInDanceMeta, isCustomDanceId } from "../engine/BuiltInDances";
+import { isCameraPlaced, itemEnd, KEYFRAME_EASES } from "../engine/DirectorEngine";
+import { clipLoopSeconds, restingClip } from "../engine/directorClips";
+import { addClips, cameraInUse, keyCamera } from "../services/directorActions";
 import { useAudioStore } from "../store/useAudioStore";
-import { useStudioStore } from "../store/useStudioStore";
+import { editableCues, MAX_TIMELINE_SEC, useStudioStore } from "../store/useStudioStore";
 import type {
-	DirectorCameraKeyframe,
 	DirectorDanceCue,
+	DirectorItem,
+	DirectorSelection,
 	KeyframeEase,
 	PropTransformKeyframe,
 	SlotTransformKeyframe,
@@ -52,28 +54,42 @@ import type {
 	TimelineMarker,
 } from "../types/studio";
 import { VariantAvatar } from "./ActorPicker";
+import { AddMenu } from "./director/AddMenu";
+import { CameraRow, LiveRow } from "./director/CameraRows";
+import {
+	ClipBlock,
+	computeIdleGaps,
+	formatClipDuration,
+	formatRepeatCount,
+} from "./director/ClipBlock";
+import { PortalPopover } from "./director/fields";
+import { ItemRow, itemLabel } from "./director/ItemRow";
+import { HEAD_WIDTH, type Lane } from "./director/lane";
 
 const TIMELINE_FPS = 30;
-const HEAD_WIDTH = 176;
-const DURATION_PRESETS = [10, 20, 30, 60] as const;
+const MIN_TIMELINE_SEC = 0.5;
+const LENGTH_PRESETS = [5, 10, 20, 30, 60] as const;
+const MIN_PANEL_HEIGHT = 196;
+const DEFAULT_PANEL_HEIGHT = 320;
 const SLOT_RING_COLORS = ["#efcf62", "#22b3fa", "#ff6fb5", "#3ee8c8", "#f59e0b"];
-
-type DirectorSelection =
-	| { kind: "cue"; id: string }
-	| { kind: "slotKf"; slotId: number; id: string }
-	| { kind: "propKf"; propId: string; id: string }
-	| { kind: "camKf"; id: string }
-	| { kind: "stageKf"; id: string }
-	| { kind: "fxKf"; id: string }
-	| { kind: "marker"; id: string }
-	| null;
 
 type ActiveTrackTarget =
 	| { kind: "slot"; slotId: number }
-	| { kind: "camera" }
+	| { kind: "camera"; cameraId: string }
+	| { kind: "item"; itemId: string }
 	| { kind: "prop"; propId: string }
 	| { kind: "stage" }
 	| { kind: "fx" };
+
+interface ClipDragReadout {
+	cueId: string;
+	edge: "left" | "right";
+	durationSec: number;
+	loopSec: number | null;
+	loop: boolean;
+	anchorX: number;
+	anchorY: number;
+}
 
 function formatTimecode(sec: number): string {
 	const clamped = Math.max(0, sec);
@@ -100,6 +116,68 @@ function clamp(v: number, lo: number, hi: number): number {
 	return Math.max(lo, Math.min(hi, v));
 }
 
+function parseLengthText(raw: string): number | null {
+	const cleaned = raw.trim().replace(/s$/i, "").trim();
+	if (!cleaned) return null;
+	if (cleaned.includes(":")) {
+		const parts = cleaned.split(":").map((part) => Number(part.trim()));
+		if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+		if (parts.length === 2) return parts[0] * 60 + parts[1];
+		if (parts.length === 3) return parts[0] * 60 + parts[1] + parts[2] / TIMELINE_FPS;
+		return null;
+	}
+	const parsed = Number(cleaned);
+	return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function formatLengthShort(sec: number): string {
+	const rounded = Number(sec.toFixed(1));
+	if (rounded >= 60) {
+		const mins = Math.floor(rounded / 60);
+		const rem = Number((rounded - mins * 60).toFixed(1));
+		const whole = Math.floor(rem);
+		const frac = rem > whole ? `.${Math.round((rem - whole) * 10)}` : "";
+		return `${mins}:${String(whole).padStart(2, "0")}${frac}`;
+	}
+	return `${rounded}s`;
+}
+
+function maxPanelHeight(): number {
+	if (typeof window === "undefined") return 560;
+	return Math.round(Math.max(360, window.innerHeight * 0.72));
+}
+
+function tallPanelHeight(): number {
+	if (typeof window === "undefined") return 480;
+	return clamp(Math.round(Math.max(460, window.innerHeight * 0.56)), DEFAULT_PANEL_HEIGHT + 80, maxPanelHeight());
+}
+
+const OVERLAY_CURVES = [
+	{ name: "Across %", of: "x", color: "#ff6b6b" },
+	{ name: "Down %", of: "y", color: "#4ade80" },
+	{ name: "Size %", of: "size", color: "#efcf62" },
+] as const;
+
+/** Which of an item's numbers are worth seeing as curves. */
+const ITEM_CURVES: Record<DirectorItem["kind"], ReadonlyArray<{ name: string; of: string; color: string }>> = {
+	light: [
+		{ name: "X", of: "x", color: "#ff6b6b" },
+		{ name: "Y", of: "y", color: "#4ade80" },
+		{ name: "Z", of: "z", color: "#38bdf8" },
+		{ name: "Brightness", of: "intensity", color: "#efcf62" },
+	],
+	text: OVERLAY_CURVES,
+	image: OVERLAY_CURVES,
+	video: OVERLAY_CURVES,
+	screen: [
+		{ name: "X", of: "x", color: "#ff6b6b" },
+		{ name: "Y", of: "y", color: "#4ade80" },
+		{ name: "Z", of: "z", color: "#38bdf8" },
+		{ name: "Width", of: "size", color: "#efcf62" },
+	],
+	sound: [{ name: "Volume", of: "volume", color: "#34d399" }],
+};
+
 const RULER_STEPS = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60];
 
 export function DirectorTimeline() {
@@ -114,7 +192,9 @@ export function DirectorTimeline() {
 	const beatSync = useStudioStore((s) => s.beatSync);
 	const director = useStudioStore((s) => s.director);
 	const walkDrawMode = useStudioStore((s) => s.ui.walkDrawMode);
-	const sceneBridge = useStudioStore((s) => s.sceneBridge);
+	const selection = useStudioStore((s) => s.directorSelection);
+	const setSelection = useStudioStore((s) => s.setDirectorSelection);
+	const deleteSelection = useStudioStore((s) => s.removeDirectorSelection);
 
 	const activeTrack = useAudioStore((s) => s.activeTrack);
 	const bgmMuted = useAudioStore((s) => s.muted);
@@ -124,54 +204,54 @@ export function DirectorTimeline() {
 	const seekTimeline = useStudioStore((s) => s.seekTimeline);
 	const stepTimelineFrame = useStudioStore((s) => s.stepTimelineFrame);
 	const setActiveId = useStudioStore((s) => s.setActiveId);
-	const addSlot = useStudioStore((s) => s.addSlot);
 	const setWalkDrawMode = useStudioStore((s) => s.setWalkDrawMode);
 	const updateDirector = useStudioStore((s) => s.updateDirector);
+	const setTimelineLength = useStudioStore((s) => s.setTimelineLength);
 	const setDirectorDrawerOpen = useStudioStore((s) => s.setDirectorDrawerOpen);
-	const addDirectorDanceCue = useStudioStore((s) => s.addDirectorDanceCue);
+	const resizeDirectorDanceCue = useStudioStore((s) => s.resizeDirectorDanceCue);
+	const runtime = useStudioStore((s) => s.runtime);
 	const updateDirectorDanceCue = useStudioStore((s) => s.updateDirectorDanceCue);
 	const splitDirectorDanceCue = useStudioStore((s) => s.splitDirectorDanceCue);
-	const duplicateDirectorDanceCue = useStudioStore((s) => s.duplicateDirectorDanceCue);
-	const removeDirectorDanceCue = useStudioStore((s) => s.removeDirectorDanceCue);
 	const upsertSlotKeyframe = useStudioStore((s) => s.upsertSlotKeyframe);
 	const updateSlotKeyframe = useStudioStore((s) => s.updateSlotKeyframe);
-	const removeSlotKeyframe = useStudioStore((s) => s.removeSlotKeyframe);
 	const upsertPropKeyframe = useStudioStore((s) => s.upsertPropKeyframe);
 	const updatePropKeyframe = useStudioStore((s) => s.updatePropKeyframe);
-	const removePropKeyframe = useStudioStore((s) => s.removePropKeyframe);
-	const upsertDirectorCameraKeyframe = useStudioStore((s) => s.upsertDirectorCameraKeyframe);
-	const updateDirectorCameraKeyframe = useStudioStore((s) => s.updateDirectorCameraKeyframe);
-	const removeDirectorCameraKeyframe = useStudioStore((s) => s.removeDirectorCameraKeyframe);
 	const upsertStageKeyframe = useStudioStore((s) => s.upsertStageKeyframe);
 	const updateStageKeyframe = useStudioStore((s) => s.updateStageKeyframe);
-	const removeStageKeyframe = useStudioStore((s) => s.removeStageKeyframe);
 	const upsertFxKeyframe = useStudioStore((s) => s.upsertFxKeyframe);
 	const updateFxKeyframe = useStudioStore((s) => s.updateFxKeyframe);
-	const removeFxKeyframe = useStudioStore((s) => s.removeFxKeyframe);
+	const keyDirectorItem = useStudioStore((s) => s.keyDirectorItem);
 	const addTimelineMarker = useStudioStore((s) => s.addTimelineMarker);
 	const updateTimelineMarker = useStudioStore((s) => s.updateTimelineMarker);
 	const removeTimelineMarker = useStudioStore((s) => s.removeTimelineMarker);
 
-	const [panelHeight, setPanelHeight] = useState(276);
+	const [panelHeight, setPanelHeight] = useState(DEFAULT_PANEL_HEIGHT);
 	const [viewMode, setViewMode] = useState<"timeline" | "curves">("timeline");
 	const [pps, setPps] = useState(56);
 	const [scrollLeftSec, setScrollLeftSec] = useState(0);
 	const [laneViewportWidth, setLaneViewportWidth] = useState(0);
 	const [expandedSlots, setExpandedSlots] = useState<Record<number, boolean>>({});
-	const [selection, setSelection] = useState<DirectorSelection>(null);
 	const [focusedTrack, setFocusedTrack] = useState<ActiveTrackTarget>({
 		kind: "slot",
 		slotId: activeId,
 	});
 	const [addMenuOpen, setAddMenuOpen] = useState(false);
+	const [lengthMenuOpen, setLengthMenuOpen] = useState(false);
+	const [lengthDraft, setLengthDraft] = useState<string | null>(null);
 	const [snapGuideSec, setSnapGuideSec] = useState<number | null>(null);
 	const [editingMarkerId, setEditingMarkerId] = useState<string | null>(null);
+	const [clipDrag, setClipDrag] = useState<ClipDragReadout | null>(null);
 
 	const lanesViewportRef = useRef<HTMLDivElement | null>(null);
 	const addMenuRef = useRef<HTMLDivElement | null>(null);
+	const lengthMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+	const cancelLengthRef = useRef(false);
 	const minimapRef = useRef<HTMLDivElement | null>(null);
 
-	const duration = Math.max(timeline.duration, director.durationSec ?? 0, 1);
+	const duration =
+		director.durationFixed && director.durationSec !== null
+			? clamp(director.durationSec, MIN_TIMELINE_SEC, MAX_TIMELINE_SEC)
+			: Math.max(timeline.duration, director.durationSec ?? 0, MIN_TIMELINE_SEC);
 	const currentTime = clamp(timeline.time, 0, duration);
 	const trimStart = clamp(timeline.trimStart, 0, duration);
 	const trimEnd = clamp(timeline.trimEnd, trimStart, duration);
@@ -191,30 +271,26 @@ export function DirectorTimeline() {
 		return () => ro.disconnect();
 	}, []);
 
-	// Close + Add menu on outside click
+	// What's selected decides which track the keyframe button and the curves work on
 	useEffect(() => {
-		if (!addMenuOpen) return;
-		const onDown = (e: MouseEvent) => {
-			if (addMenuRef.current && !addMenuRef.current.contains(e.target as Node)) {
-				setAddMenuOpen(false);
-			}
-		};
-		window.addEventListener("mousedown", onDown);
-		return () => window.removeEventListener("mousedown", onDown);
-	}, [addMenuOpen]);
+		if (selection?.kind === "camera") setFocusedTrack({ kind: "camera", cameraId: selection.id });
+		else if (selection?.kind === "camKf") setFocusedTrack({ kind: "camera", cameraId: selection.cameraId });
+		else if (selection?.kind === "item") setFocusedTrack({ kind: "item", itemId: selection.id });
+		else if (selection?.kind === "itemKf") setFocusedTrack({ kind: "item", itemId: selection.itemId });
+	}, [selection]);
 
-	// Fit timeline nicely on initial open
+	// Fit timeline nicely on initial open, keeping room on the right to grab end handles
 	const fitView = useCallback(() => {
-		const targetSpan = Math.max(duration * 1.04, 2);
-		const nextPps = clamp((laneViewportWidth - 20) / targetSpan, 14, 280);
+		const targetSpan = Math.max(duration, 2);
+		const nextPps = clamp((laneViewportWidth - 44) / targetSpan, 4, 240);
 		setPps(nextPps);
 		setScrollLeftSec(0);
 	}, [duration, laneViewportWidth]);
 
 	useEffect(() => {
 		if (laneViewportWidth > 200) {
-			const targetSpan = Math.max(duration * 1.04, 2);
-			setPps(clamp((laneViewportWidth - 20) / targetSpan, 16, 180));
+			const targetSpan = Math.max(duration, 2);
+			setPps(clamp((laneViewportWidth - 44) / targetSpan, 4, 180));
 			setScrollLeftSec(0);
 		}
 		// Fit cleanly once when viewport first measures
@@ -248,12 +324,15 @@ export function DirectorTimeline() {
 
 	// Gather snap targets (playhead, clip edges, keyframes, markers, beats)
 	const snapTime = useCallback(
-		(rawSec: number, bypassSnap: boolean, excludeIds?: Set<string>): number => {
+		(rawSec: number, bypassSnap: boolean, excludeIds?: Set<string>, excludeEnd = false): number => {
+			const upper = Math.max(duration, MAX_TIMELINE_SEC);
 			if (!director.snap || bypassSnap) {
 				setSnapGuideSec(null);
-				return clamp(roundFrame(rawSec), 0, Math.max(duration, 120));
+				return clamp(roundFrame(rawSec), 0, upper);
 			}
-			const candidates: number[] = [0, duration, currentTime, trimStart, trimEnd];
+			const candidates: number[] = excludeEnd
+				? [0, currentTime, trimStart]
+				: [0, duration, currentTime, trimStart, trimEnd];
 			for (const c of director.danceCues) {
 				if (excludeIds?.has(c.id)) continue;
 				candidates.push(c.startSec, c.startSec + c.durationSec);
@@ -264,7 +343,14 @@ export function DirectorTimeline() {
 			for (const list of Object.values(director.propKeyframes)) {
 				for (const k of list) if (!excludeIds?.has(k.id)) candidates.push(k.t);
 			}
-			for (const k of director.cameraKeyframes) if (!excludeIds?.has(k.id)) candidates.push(k.t);
+			for (const cam of director.cameras) {
+				for (const k of cam.keyframes) if (!excludeIds?.has(k.id)) candidates.push(k.t);
+			}
+			for (const c of director.cameraCuts) if (!excludeIds?.has(c.id)) candidates.push(c.t);
+			for (const item of director.items) {
+				if (!excludeIds?.has(item.id)) candidates.push(item.startSec, itemEnd(item, duration));
+				for (const k of item.keyframes) if (!excludeIds?.has(k.id)) candidates.push(k.t);
+			}
 			for (const k of director.stageKeyframes) if (!excludeIds?.has(k.id)) candidates.push(k.t);
 			for (const k of director.fxKeyframes) if (!excludeIds?.has(k.id)) candidates.push(k.t);
 			for (const m of director.markers) if (!excludeIds?.has(m.id)) candidates.push(m.t);
@@ -282,10 +368,10 @@ export function DirectorTimeline() {
 			}
 			if (bestVal !== null) {
 				setSnapGuideSec(bestVal);
-				return clamp(roundFrame(bestVal), 0, Math.max(duration, 120));
+				return clamp(roundFrame(bestVal), 0, upper);
 			}
 			setSnapGuideSec(null);
-			return clamp(roundFrame(rawSec), 0, Math.max(duration, 120));
+			return clamp(roundFrame(rawSec), 0, upper);
 		},
 		[director, duration, currentTime, trimStart, trimEnd, visibleBeats, pps],
 	);
@@ -312,49 +398,28 @@ export function DirectorTimeline() {
 		(slotId: number, startAtSec = currentTime) => {
 			const slot = slots.find((s) => s.id === slotId);
 			if (!slot) return;
-			const danceMeta = isCustomDanceId(slot.motion)
-				? (getBuiltInDanceMeta(slot.motion) ?? userDances.find((d) => d.id === slot.motion))
-				: undefined;
-			const clipMeta = variantMap[slot.motion]?.clips[slot.clip];
-			const defaultDur = danceMeta?.duration ?? (clipMeta ? Math.max(1.5, clipMeta.duration * 2) : 3.0);
-			const id = addDirectorDanceCue({
-				slotId: slot.id,
-				startSec: roundFrame(startAtSec),
-				durationSec: Number(Math.max(0.5, Math.min(defaultDur, 12)).toFixed(2)),
-				motionId: slot.motion,
-				clip: slot.clip || "idle",
-				label: danceMeta?.name ?? (slot.clip || "idle"),
-				speed: 1,
-				offsetSec: 0,
-				loop: true,
-				blendSec: 0.2,
-			});
-			setSelection({ kind: "cue", id });
-			setFocusedTrack({ kind: "slot", slotId: slot.id });
+			const { chainSequence } = useStudioStore.getState().timeline;
+			const current = restingClip(slot, duration, { variantMap, runtime }, chainSequence);
+			const { motionId, clip, chain } = current;
+			const seconds = Math.max(1.5, clipLoopSeconds(current, useStudioStore.getState()) ?? 3);
+			addClips([slotId], [{ motionId, clip, chain, label: clip, seconds }], roundFrame(startAtSec));
+			setFocusedTrack({ kind: "slot", slotId });
 		},
-		[slots, currentTime, userDances, variantMap, addDirectorDanceCue],
+		[slots, currentTime, duration, variantMap, runtime],
 	);
 
 	const pinDanceByIdOnSlot = useCallback(
 		(slotId: number, danceId: string, startAtSec = currentTime) => {
 			const meta = getBuiltInDanceMeta(danceId) ?? userDances.find((d) => d.id === danceId);
 			if (!meta) return;
-			const id = addDirectorDanceCue({
-				slotId,
-				startSec: roundFrame(startAtSec),
-				durationSec: Number(Math.max(1.2, meta.duration).toFixed(2)),
-				motionId: meta.id,
-				clip: meta.name,
-				label: meta.name,
-				speed: 1,
-				offsetSec: 0,
-				loop: true,
-				blendSec: 0.25,
-			});
-			setSelection({ kind: "cue", id });
+			addClips(
+				[slotId],
+				[{ motionId: meta.id, clip: meta.name, label: meta.name, seconds: Math.max(1.2, meta.duration) }],
+				roundFrame(startAtSec),
+			);
 			setFocusedTrack({ kind: "slot", slotId });
 		},
-		[currentTime, userDances, addDirectorDanceCue],
+		[currentTime, userDances],
 	);
 
 	const addSlotTransformKeyAt = useCallback(
@@ -372,24 +437,6 @@ export function DirectorTimeline() {
 			setFocusedTrack({ kind: "slot", slotId });
 		},
 		[slots, currentTime, upsertSlotKeyframe],
-	);
-
-	const addCameraKeyAt = useCallback(
-		(atSec = currentTime) => {
-			const snap = sceneBridge?.getCameraSnapshot?.();
-			if (!snap) return;
-			const nextNum = director.cameraKeyframes.length + 1;
-			upsertDirectorCameraKeyframe({
-				t: roundFrame(atSec),
-				label: `Shot ${nextNum}`,
-				position: [...snap.position],
-				target: [...snap.target],
-				fov: snap.fov,
-				ease: "smooth",
-			});
-			setFocusedTrack({ kind: "camera" });
-		},
-		[currentTime, sceneBridge, director.cameraKeyframes.length, upsertDirectorCameraKeyframe],
 	);
 
 	const addPropKeyAt = useCallback(
@@ -444,7 +491,9 @@ export function DirectorTimeline() {
 
 	const handleToolbarAddKeyframe = () => {
 		if (focusedTrack.kind === "camera") {
-			addCameraKeyAt(currentTime);
+			keyCamera(focusedTrack.cameraId, currentTime);
+		} else if (focusedTrack.kind === "item") {
+			keyDirectorItem(focusedTrack.itemId, currentTime);
 		} else if (focusedTrack.kind === "prop") {
 			addPropKeyAt(focusedTrack.propId, currentTime);
 		} else if (focusedTrack.kind === "stage") {
@@ -479,36 +528,22 @@ export function DirectorTimeline() {
 				return;
 			}
 			e.preventDefault();
-			if (selection.kind === "cue") removeDirectorDanceCue(selection.id);
-			else if (selection.kind === "slotKf") removeSlotKeyframe(selection.slotId, selection.id);
-			else if (selection.kind === "propKf") removePropKeyframe(selection.propId, selection.id);
-			else if (selection.kind === "camKf") removeDirectorCameraKeyframe(selection.id);
-			else if (selection.kind === "stageKf") removeStageKeyframe(selection.id);
-			else if (selection.kind === "fxKf") removeFxKeyframe(selection.id);
-			else if (selection.kind === "marker") removeTimelineMarker(selection.id);
-			setSelection(null);
+			deleteSelection();
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	}, [
-		selection,
-		removeDirectorDanceCue,
-		removeSlotKeyframe,
-		removePropKeyframe,
-		removeDirectorCameraKeyframe,
-		removeStageKeyframe,
-		removeFxKeyframe,
-		removeTimelineMarker,
-	]);
+	}, [selection, deleteSelection]);
 
 	// ─── Pointer Drag Helpers ──────────────────────────────────────────────────
 
 	const startResizePanel = (e: ReactPointerEvent<HTMLDivElement>) => {
+		if (e.button !== 0) return;
 		e.preventDefault();
 		const startY = e.clientY;
 		const startH = panelHeight;
+		const limit = maxPanelHeight();
 		const onMove = (ev: PointerEvent) => {
-			setPanelHeight(clamp(startH + (startY - ev.clientY), 196, 520));
+			setPanelHeight(clamp(startH + (startY - ev.clientY), MIN_PANEL_HEIGHT, limit));
 		};
 		const onUp = () => {
 			window.removeEventListener("pointermove", onMove);
@@ -516,6 +551,66 @@ export function DirectorTimeline() {
 		};
 		window.addEventListener("pointermove", onMove);
 		window.addEventListener("pointerup", onUp);
+	};
+
+	const toggleTallPanel = () => {
+		setPanelHeight((prev) =>
+			prev > DEFAULT_PANEL_HEIGHT + 40 ? DEFAULT_PANEL_HEIGHT : tallPanelHeight(),
+		);
+	};
+
+	const handleResizeKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+		const step = e.shiftKey ? 64 : 24;
+		const limit = maxPanelHeight();
+		if (e.key === "ArrowUp") {
+			e.preventDefault();
+			setPanelHeight((prev) => clamp(prev + step, MIN_PANEL_HEIGHT, limit));
+		} else if (e.key === "ArrowDown") {
+			e.preventDefault();
+			setPanelHeight((prev) => clamp(prev - step, MIN_PANEL_HEIGHT, limit));
+		} else if (e.key === "Home") {
+			e.preventDefault();
+			setPanelHeight(MIN_PANEL_HEIGHT);
+		} else if (e.key === "End") {
+			e.preventDefault();
+			setPanelHeight(limit);
+		} else if (e.key === "Enter" || e.key === " ") {
+			e.preventDefault();
+			toggleTallPanel();
+		}
+	};
+
+	const startDragEndHandle = (e: ReactPointerEvent<HTMLDivElement>) => {
+		if (e.button !== 0) return;
+		e.stopPropagation();
+		e.preventDefault();
+		const x0 = e.clientX;
+		const origDur = duration;
+		const fixedPps = Math.max(pps, 1);
+
+		const onMove = (ev: PointerEvent) => {
+			const raw = origDur + (ev.clientX - x0) / fixedPps;
+			const snapped = snapTime(raw, ev.altKey, undefined, true);
+			setTimelineLength(clamp(roundFrame(snapped), MIN_TIMELINE_SEC, MAX_TIMELINE_SEC));
+		};
+		const onUp = () => {
+			window.removeEventListener("pointermove", onMove);
+			window.removeEventListener("pointerup", onUp);
+			setSnapGuideSec(null);
+		};
+		window.addEventListener("pointermove", onMove);
+		window.addEventListener("pointerup", onUp);
+	};
+
+	const handleEndHandleKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+		const step = e.shiftKey ? 5 : 1;
+		if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+			e.preventDefault();
+			setTimelineLength(clamp(roundFrame(duration + step), MIN_TIMELINE_SEC, MAX_TIMELINE_SEC));
+		} else if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+			e.preventDefault();
+			setTimelineLength(clamp(roundFrame(duration - step), MIN_TIMELINE_SEC, MAX_TIMELINE_SEC));
+		}
 	};
 
 	const startScrubRuler = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -559,10 +654,20 @@ export function DirectorTimeline() {
 		const origStart = cue.startSec;
 		const origDur = cue.durationSec;
 		const origOffset = cue.offsetSec ?? 0;
+		let moved = false;
 		const speed = cue.speed ?? 1;
 		const skip = new Set([cue.id]);
+		const origCues = editableCues(useStudioStore.getState());
+		const loopSec = clipLoopSeconds(cue, useStudioStore.getState());
+		const clipEl = e.currentTarget.closest<HTMLElement>("[data-clip-id]") ?? e.currentTarget;
+		const laneEl = clipEl.parentElement;
+		const laneLeft = laneEl ? laneEl.getBoundingClientRect().left : 0;
+		const clipTop = clipEl.getBoundingClientRect().top;
 
 		const onMove = (ev: PointerEvent) => {
+			// A click that wobbles isn't an edit, and would turn a resting clip into a real one.
+			if (!moved && Math.abs(ev.clientX - x0) < 3) return;
+			moved = true;
 			const dt = (ev.clientX - x0) / pps;
 			if (mode === "move") {
 				const rawStart = Math.max(0, origStart + dt);
@@ -571,18 +676,36 @@ export function DirectorTimeline() {
 			} else if (mode === "right") {
 				const rawEnd = Math.max(origStart + 0.2, origStart + origDur + dt);
 				const snappedEnd = snapTime(rawEnd, ev.altKey, skip);
-				updateDirectorDanceCue(cue.id, {
-					durationSec: Math.max(0.2, Number((snappedEnd - origStart).toFixed(3))),
+				const nextDur = Math.max(0.2, Number((snappedEnd - origStart).toFixed(3)));
+				resizeDirectorDanceCue(cue.id, nextDur, origCues);
+				setClipDrag({
+					cueId: cue.id,
+					edge: "right",
+					durationSec: nextDur,
+					loopSec,
+					loop: cue.loop !== false,
+					anchorX: laneLeft + secToPx(origStart + nextDur),
+					anchorY: clipTop,
 				});
 			} else {
 				const maxStart = origStart + origDur - 0.2;
 				const rawStart = clamp(origStart + dt, 0, maxStart);
 				const snappedStart = clamp(snapTime(rawStart, ev.altKey, skip), 0, maxStart);
 				const shift = snappedStart - origStart;
+				const nextDur = Math.max(0.2, Number((origDur - shift).toFixed(3)));
 				updateDirectorDanceCue(cue.id, {
 					startSec: snappedStart,
-					durationSec: Math.max(0.2, Number((origDur - shift).toFixed(3))),
+					durationSec: nextDur,
 					offsetSec: Math.max(0, Number((origOffset + shift * speed).toFixed(3))),
+				});
+				setClipDrag({
+					cueId: cue.id,
+					edge: "left",
+					durationSec: nextDur,
+					loopSec,
+					loop: cue.loop !== false,
+					anchorX: laneLeft + secToPx(snappedStart),
+					anchorY: clipTop,
 				});
 			}
 		};
@@ -590,9 +713,32 @@ export function DirectorTimeline() {
 			window.removeEventListener("pointermove", onMove);
 			window.removeEventListener("pointerup", onUp);
 			setSnapGuideSec(null);
+			setClipDrag(null);
 		};
 		window.addEventListener("pointermove", onMove);
 		window.addEventListener("pointerup", onUp);
+	};
+
+	/** Follows the pointer in seconds from where it went down, or counts as a click if it stays put. */
+	const startDrag: Lane["startDrag"] = (e, onMove, onClick) => {
+		if (e.button !== 0) return;
+		e.stopPropagation();
+		e.preventDefault();
+		const x0 = e.clientX;
+		let moved = false;
+		const move = (ev: PointerEvent) => {
+			if (!moved && Math.abs(ev.clientX - x0) < 3) return;
+			moved = true;
+			onMove((ev.clientX - x0) / pps, ev.altKey);
+		};
+		const up = () => {
+			window.removeEventListener("pointermove", move);
+			window.removeEventListener("pointerup", up);
+			setSnapGuideSec(null);
+			if (!moved) onClick?.();
+		};
+		window.addEventListener("pointermove", move);
+		window.addEventListener("pointerup", up);
 	};
 
 	const startDragTimedItem = (
@@ -602,32 +748,23 @@ export function DirectorTimeline() {
 		sel: DirectorSelection,
 		onUpdateT: (nextT: number) => void,
 	) => {
-		if (e.button !== 0) return;
-		e.stopPropagation();
-		e.preventDefault();
-		setSelection(sel);
-		const x0 = e.clientX;
-		let moved = false;
-		const skip = new Set([id]);
-
-		const onMove = (ev: PointerEvent) => {
-			if (!moved && Math.abs(ev.clientX - x0) < 3) return;
-			moved = true;
-			const raw = Math.max(0, origT + (ev.clientX - x0) / pps);
-			const nextT = snapTime(raw, ev.altKey, skip);
-			onUpdateT(nextT);
-		};
-		const onUp = () => {
-			window.removeEventListener("pointermove", onMove);
-			window.removeEventListener("pointerup", onUp);
-			setSnapGuideSec(null);
-			if (!moved) {
-				seekTimeline(clamp(origT, 0, duration));
-			}
-		};
-		window.addEventListener("pointermove", onMove);
-		window.addEventListener("pointerup", onUp);
+		if (e.button === 0) setSelection(sel);
+		startDrag(
+			e,
+			(dt, bypass) => onUpdateT(snapTime(Math.max(0, origT + dt), bypass, new Set([id]))),
+			() => seekTimeline(clamp(origT, 0, duration)),
+		);
 	};
+
+	const contentEndSec = useMemo(
+		() =>
+			director.danceCues.reduce(
+				(max, c) => Math.max(max, c.startSec + c.durationSec),
+				duration,
+			),
+		[director.danceCues, duration],
+	);
+	const rightPadSec = Math.max(1.5, 48 / Math.max(pps, 1));
 
 	const handleLaneWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
 		if (e.ctrlKey || e.metaKey || e.altKey) {
@@ -636,13 +773,13 @@ export function DirectorTimeline() {
 			const localX = Math.max(0, e.clientX - rect.left - HEAD_WIDTH);
 			const anchorSec = pxToSec(localX);
 			const factor = Math.exp(-e.deltaY * 0.0022);
-			const nextPps = clamp(pps * factor, 12, 320);
+			const nextPps = clamp(pps * factor, 4, 320);
 			setPps(nextPps);
 			setScrollLeftSec(Math.max(0, anchorSec - localX / nextPps));
 		} else if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
 			e.preventDefault();
 			const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-			const maxLeft = Math.max(0, duration + 2 - laneViewportWidth / pps);
+			const maxLeft = Math.max(0, contentEndSec + rightPadSec - laneViewportWidth / pps);
 			setScrollLeftSec((prev) => clamp(prev + delta / pps, 0, maxLeft));
 		}
 	};
@@ -652,18 +789,18 @@ export function DirectorTimeline() {
 		const rect = e.currentTarget.getBoundingClientRect();
 		const localX = Math.max(0, e.clientX - rect.left);
 		if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
-			const maxLeft = Math.max(0, duration + 2 - laneViewportWidth / pps);
+			const maxLeft = Math.max(0, contentEndSec + rightPadSec - laneViewportWidth / pps);
 			setScrollLeftSec((prev) => clamp(prev + (e.deltaX || e.deltaY) / pps, 0, maxLeft));
 		} else {
 			const anchorSec = pxToSec(localX);
-			const nextPps = clamp(pps * Math.exp(-e.deltaY * 0.0022), 12, 320);
+			const nextPps = clamp(pps * Math.exp(-e.deltaY * 0.0022), 4, 320);
 			setPps(nextPps);
 			setScrollLeftSec(Math.max(0, anchorSec - localX / nextPps));
 		}
 	};
 
 	// Minimap scrollbar drag & zoom
-	const totalSpanSec = Math.max(duration + 1.5, scrollLeftSec + laneViewportWidth / pps);
+	const totalSpanSec = Math.max(contentEndSec + rightPadSec, scrollLeftSec + laneViewportWidth / pps);
 	const viewSpanSec = Math.min(totalSpanSec, laneViewportWidth / Math.max(pps, 1));
 	const thumbLeftPct = (scrollLeftSec / totalSpanSec) * 100;
 	const thumbWidthPct = Math.max(6, (viewSpanSec / totalSpanSec) * 100);
@@ -732,9 +869,26 @@ export function DirectorTimeline() {
 	}, [pps, scrollLeftSec, laneViewportWidth, secToPx]);
 
 	// Resolve selected entity for inline inspector & Curves view
+	const cues = useMemo(
+		() => editableCues({ slots, director, timeline, variantMap, runtime }),
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+		[slots, director.danceCues, timeline.duration, timeline.chainSequence, variantMap, runtime],
+	);
+	const realCueIds = useMemo(
+		() => new Set(director.danceCues.map((c) => c.id)),
+		[director.danceCues],
+	);
+	const realSlotIds = useMemo(
+		() => new Set(director.danceCues.map((c) => c.slotId)),
+		[director.danceCues],
+	);
+	const clipCatalog = useMemo(
+		() => ({ variantMap, runtime, userDances, beatSync }),
+		[variantMap, runtime, userDances, beatSync],
+	);
 	const selectedCue: DirectorDanceCue | null =
 		selection?.kind === "cue"
-			? (director.danceCues.find((c) => c.id === selection.id) ?? null)
+			? (cues.find((c) => c.id === selection.id) ?? null)
 			: null;
 
 	const selectedKfInfo = useMemo(() => {
@@ -747,10 +901,6 @@ export function DirectorTimeline() {
 			const k = (director.propKeyframes[selection.propId] ?? []).find((x) => x.id === selection.id);
 			const p = props.find((x) => x.id === selection.propId);
 			return k ? { label: `${p?.label ?? "Prop"} Key`, kf: k, ease: k.ease, t: k.t } : null;
-		}
-		if (selection.kind === "camKf") {
-			const k = director.cameraKeyframes.find((x) => x.id === selection.id);
-			return k ? { label: `Camera · ${k.label}`, kf: k, ease: k.ease, t: k.t } : null;
 		}
 		if (selection.kind === "stageKf") {
 			const k = director.stageKeyframes.find((x) => x.id === selection.id);
@@ -767,21 +917,8 @@ export function DirectorTimeline() {
 		if (!selection) return;
 		if (selection.kind === "slotKf") updateSlotKeyframe(selection.slotId, selection.id, { ease });
 		else if (selection.kind === "propKf") updatePropKeyframe(selection.propId, selection.id, { ease });
-		else if (selection.kind === "camKf") updateDirectorCameraKeyframe(selection.id, { ease });
 		else if (selection.kind === "stageKf") updateStageKeyframe(selection.id, { ease });
 		else if (selection.kind === "fxKf") updateFxKeyframe(selection.id, { ease });
-	};
-
-	const deleteSelection = () => {
-		if (!selection) return;
-		if (selection.kind === "cue") removeDirectorDanceCue(selection.id);
-		else if (selection.kind === "slotKf") removeSlotKeyframe(selection.slotId, selection.id);
-		else if (selection.kind === "propKf") removePropKeyframe(selection.propId, selection.id);
-		else if (selection.kind === "camKf") removeDirectorCameraKeyframe(selection.id);
-		else if (selection.kind === "stageKf") removeStageKeyframe(selection.id);
-		else if (selection.kind === "fxKf") removeFxKeyframe(selection.id);
-		else if (selection.kind === "marker") removeTimelineMarker(selection.id);
-		setSelection(null);
 	};
 
 	const canSplitCue =
@@ -796,22 +933,46 @@ export function DirectorTimeline() {
 		updateTimeline({ playing: !timeline.playing });
 	};
 
-	const handleCycleDuration = () => {
-		const cur = director.durationSec;
-		const nextIdx = cur === null ? 0 : DURATION_PRESETS.indexOf(cur as 10 | 20 | 30 | 60) + 1;
-		const nextDur = nextIdx >= DURATION_PRESETS.length ? null : DURATION_PRESETS[nextIdx];
-		updateDirector({ durationSec: nextDur });
+	const stepTimelineLength = (dir: -1 | 1, shiftKey: boolean) => {
+		const step = shiftKey ? 5 : 1;
+		const next = clamp(Number((duration + dir * step).toFixed(2)), MIN_TIMELINE_SEC, MAX_TIMELINE_SEC);
+		setTimelineLength(next);
+	};
+
+	const commitLengthDraft = (raw: string) => {
+		const parsed = parseLengthText(raw);
+		if (parsed !== null) {
+			setTimelineLength(clamp(parsed, MIN_TIMELINE_SEC, MAX_TIMELINE_SEC));
+		}
 	};
 
 	const playheadX = secToPx(currentTime);
+	const endHandleX = secToPx(duration);
+
+	const lane: Lane = {
+		pps,
+		width: laneViewportWidth,
+		duration,
+		currentTime,
+		selection,
+		secToPx,
+		secAt: (e) =>
+			clamp(roundFrame(pxToSec(e.clientX - e.currentTarget.getBoundingClientRect().left)), 0, duration),
+		seek: seekTimeline,
+		select: setSelection,
+		snap: snapTime,
+		startDrag,
+		startDragKey: startDragTimedItem,
+	};
 
 	// ─── Curves Editor Data (when Curves tab is selected) ──────────────────────
 	const curvesSeries = useMemo(() => {
 		if (viewMode !== "curves") return null;
 		if (focusedTrack.kind === "camera") {
-			const keys = director.cameraKeyframes;
+			const cam = director.cameras.find((c) => c.id === focusedTrack.cameraId) ?? director.cameras[0];
+			const keys = cam.keyframes;
 			return {
-				title: "Camera 1 — Position X/Y/Z & FOV",
+				title: `${cam.name}: position and lens`,
 				keys: keys.map((k) => ({ id: k.id, t: k.t, ease: k.ease })),
 				channels: [
 					{ name: "Cam X", color: "#ff6b6b", pts: keys.map((k) => ({ t: k.t, v: k.position[0] })) },
@@ -820,6 +981,22 @@ export function DirectorTimeline() {
 					{ name: "FOV/10", color: "#efcf62", pts: keys.map((k) => ({ t: k.t, v: k.fov / 10 })) },
 				],
 			};
+		}
+		if (focusedTrack.kind === "item") {
+			const item = director.items.find((i) => i.id === focusedTrack.itemId);
+			if (item) {
+				const keys: Array<{ id: string; t: number; ease: KeyframeEase; pose: Record<string, number> }> =
+					item.keyframes;
+				return {
+					title: itemLabel(item),
+					keys,
+					channels: ITEM_CURVES[item.kind].map(({ name, of, color }) => ({
+						name,
+						color,
+						pts: keys.map((k) => ({ t: k.t, v: k.pose[of] })),
+					})),
+				};
+			}
 		}
 		if (focusedTrack.kind === "fx") {
 			const keys = director.fxKeyframes;
@@ -866,10 +1043,24 @@ export function DirectorTimeline() {
 		>
 			{/* Top Draggable Resize Handle */}
 			<div
+				role="separator"
+				aria-orientation="horizontal"
+				aria-label="Resize timeline height"
+				aria-valuemin={MIN_PANEL_HEIGHT}
+				aria-valuemax={maxPanelHeight()}
+				aria-valuenow={Math.round(panelHeight)}
+				tabIndex={0}
 				onPointerDown={startResizePanel}
-				title="Drag to resize Director timeline height"
-				className="absolute inset-x-0 -top-1 z-20 h-2 cursor-ns-resize transition hover:bg-[var(--accent)]/40"
-			/>
+				onDoubleClick={toggleTallPanel}
+				onKeyDown={handleResizeKeyDown}
+				title="Drag to resize timeline height. Double-click to toggle tall view."
+				className="group flex h-2.5 flex-none cursor-ns-resize items-center justify-center bg-[var(--surface)] transition-colors hover:bg-[var(--panel-subtle)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:-outline-offset-2"
+			>
+				<span
+					aria-hidden="true"
+					className="h-1 w-10 rounded-full bg-[var(--muted)]/45 transition-colors group-hover:bg-[var(--accent)] group-focus-visible:bg-[var(--accent)]"
+				/>
+			</div>
 
 			{/* ─── Top Director Transport & Tools Bar ─── */}
 			<div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--surface)] px-2.5 py-1.5">
@@ -1028,15 +1219,136 @@ export function DirectorTimeline() {
 
 					<div className="enikk-mono ml-1.5 flex items-center gap-1 text-[12px] font-bold">
 						<span className="text-[var(--accent)]">{formatTimecode(currentTime)}</span>
-						<span className="text-[var(--muted)]">/</span>
-						<button
-							type="button"
-							onClick={handleCycleDuration}
-							title="Click to cycle Director timeline length (10s / 20s / 30s / 60s / Auto)"
-							className="rounded px-1 py-0.5 text-[var(--muted)] transition hover:bg-[var(--panel-subtle)] hover:text-[var(--text)]"
+						<span className="text-[var(--muted)]" aria-hidden="true">
+							/
+						</span>
+						<div
+							role="group"
+							aria-label="Timeline length"
+							className="inline-flex h-7 items-center rounded-[5px] border border-[var(--line)] bg-[var(--panel-subtle)]"
 						>
-							{formatTimecode(duration)}
-						</button>
+							<button
+								type="button"
+								disabled={duration <= MIN_TIMELINE_SEC}
+								onClick={(e) => stepTimelineLength(-1, e.shiftKey)}
+								aria-label="Decrease timeline length by 1 second"
+								title="Decrease length by 1 s (Shift: 5 s)"
+								className="grid h-full w-6 place-items-center text-[var(--muted)] transition-colors hover:bg-[var(--panel)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-35"
+							>
+								<Minus size={11} />
+							</button>
+							<input
+								type="text"
+								inputMode="decimal"
+								aria-label="Timeline length in seconds"
+								title={
+									director.durationFixed
+										? "Timeline length (enter seconds like 12, 12.5 or 0:12)"
+										: "Auto timeline length (type seconds like 12, 12.5 or 0:12 to set)"
+								}
+								value={lengthDraft !== null ? lengthDraft : formatLengthShort(duration)}
+								onFocus={(e) => e.currentTarget.select()}
+								onChange={(e) => setLengthDraft(e.target.value)}
+								onBlur={() => {
+									if (lengthDraft !== null && !cancelLengthRef.current) commitLengthDraft(lengthDraft);
+									cancelLengthRef.current = false;
+									setLengthDraft(null);
+								}}
+								onKeyDown={(e) => {
+									e.stopPropagation();
+									if (e.key === "Enter") {
+										e.currentTarget.blur();
+									} else if (e.key === "Escape") {
+										cancelLengthRef.current = true;
+										e.currentTarget.blur();
+									} else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+										e.preventDefault();
+										const dir = e.key === "ArrowUp" ? 1 : -1;
+										const step = e.shiftKey ? 5 : 1;
+										const base = parseLengthText(e.currentTarget.value) ?? duration;
+										const next = clamp(
+											Number((base + dir * step).toFixed(2)),
+											MIN_TIMELINE_SEC,
+											MAX_TIMELINE_SEC,
+										);
+										setTimelineLength(next);
+										setLengthDraft(null);
+									}
+								}}
+								className="enikk-mono h-full w-[52px] border-x border-[var(--line)] bg-transparent px-1 text-center text-[11.5px] font-bold text-[var(--text)] outline-none focus:bg-[var(--panel)]"
+							/>
+							<button
+								type="button"
+								disabled={duration >= MAX_TIMELINE_SEC}
+								onClick={(e) => stepTimelineLength(1, e.shiftKey)}
+								aria-label="Increase timeline length by 1 second"
+								title="Increase length by 1 s (Shift: 5 s)"
+								className="grid h-full w-6 place-items-center text-[var(--muted)] transition-colors hover:bg-[var(--panel)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-35"
+							>
+								<Plus size={11} />
+							</button>
+							<button
+								ref={lengthMenuBtnRef}
+								type="button"
+								aria-haspopup="menu"
+								aria-expanded={lengthMenuOpen}
+								aria-label="Timeline length presets"
+								title="Timeline length presets"
+								onClick={() => setLengthMenuOpen((prev) => !prev)}
+								className="grid h-full w-5 place-items-center border-l border-[var(--line)] text-[var(--muted)] transition-colors hover:bg-[var(--panel)] hover:text-[var(--text)]"
+							>
+								<ChevronDown size={11} />
+							</button>
+						</div>
+						{lengthMenuOpen && (
+							<PortalPopover
+								anchor={lengthMenuBtnRef}
+								onClose={() => setLengthMenuOpen(false)}
+								align="right"
+								minWidth={152}
+								ariaLabel="Timeline length presets"
+							>
+								{LENGTH_PRESETS.map((sec) => {
+									const active = director.durationFixed && Math.abs(duration - sec) < 0.01;
+									return (
+										<button
+											key={sec}
+											type="button"
+											role="menuitem"
+											onClick={() => {
+												setTimelineLength(sec);
+												setLengthMenuOpen(false);
+											}}
+											className={`flex h-7 w-full items-center justify-between rounded-[5px] px-2 text-left text-[12px] font-semibold transition-colors ${
+												active
+													? "bg-[var(--cyan-soft)] text-[var(--cyan)]"
+													: "text-[var(--text)] hover:bg-[var(--panel-subtle)]"
+											}`}
+										>
+											<span>{sec} s</span>
+											{active && <Check size={12} />}
+										</button>
+									);
+								})}
+								<div className="my-1 border-t border-[var(--line)]" />
+								<button
+									type="button"
+									role="menuitem"
+									onClick={() => {
+										setTimelineLength(null);
+										setLengthMenuOpen(false);
+									}}
+									className={`flex h-7 w-full items-center justify-between rounded-[5px] px-2 text-left text-[12px] font-semibold transition-colors ${
+										!director.durationFixed
+											? "bg-[var(--cyan-soft)] text-[var(--cyan)]"
+											: "text-[var(--text)] hover:bg-[var(--panel-subtle)]"
+									}`}
+								>
+									<span>Fit to content</span>
+									{!director.durationFixed && <Check size={12} />}
+								</button>
+							</PortalPopover>
+						)}
 					</div>
 				</div>
 
@@ -1101,134 +1413,59 @@ export function DirectorTimeline() {
 				</div>
 			</div>
 
-			{/* ─── Contextual Inline Inspector Strip (for selected clip or keyframe) ─── */}
-			{(selectedCue || selectedKfInfo) && (
+			{/* ─── Contextual Inline Inspector Strip (for selected keyframe) ─── */}
+			{selectedKfInfo && (
 				<div className="flex flex-none flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--panel-subtle)] px-2.5 py-1 text-[11px]">
-					{selectedCue ? (
-						<>
-							<div className="flex flex-wrap items-center gap-2">
-								<span className="font-bold text-[var(--cyan)]">
-									{resolveCueLabel(selectedCue.motionId, selectedCue.clip, selectedCue.label)}
-								</span>
-								<span className="enikk-mono text-[10.5px] text-[var(--muted)]">
-									{selectedCue.startSec.toFixed(2)}s →{" "}
-									{(selectedCue.startSec + selectedCue.durationSec).toFixed(2)}s (
-									{selectedCue.durationSec.toFixed(2)}s)
-								</span>
-								<label className="inline-flex items-center gap-1 text-[10.5px] text-[var(--muted)]">
-									<span>Speed</span>
-									<select
-										value={selectedCue.speed ?? 1}
-										onChange={(e) =>
-											updateDirectorDanceCue(selectedCue.id, {
-												speed: Number(e.target.value),
-											})
-										}
-										className="enikk-mono rounded border border-[var(--line)] bg-[var(--panel)] px-1 py-0.5 text-[10.5px] text-[var(--text)]"
-									>
-										{[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2].map((sp) => (
-											<option key={sp} value={sp}>
-												{sp}×
-											</option>
-										))}
-									</select>
-								</label>
-								<button
-									type="button"
-									onClick={() =>
-										updateDirectorDanceCue(selectedCue.id, {
-											loop: selectedCue.loop === false,
-										})
-									}
-									className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
-										selectedCue.loop !== false
-											? "border-[var(--cyan)] bg-[var(--cyan-soft)] text-[var(--cyan)]"
-											: "border-[var(--line)] text-[var(--muted)]"
-									}`}
-								>
-									Loop {selectedCue.loop !== false ? "ON" : "OFF"}
-								</button>
-							</div>
-							<div className="flex items-center gap-1">
-								<button
-									type="button"
-									disabled={!canSplitCue}
-									onClick={() => splitDirectorDanceCue(selectedCue.id, currentTime)}
-									className="enikk-btn enikk-btn-sm !min-h-[22px] !px-2 !text-[10px]"
-								>
-									<Scissors size={10} />
-									Split
-								</button>
-								<button
-									type="button"
-									onClick={() => duplicateDirectorDanceCue(selectedCue.id)}
-									className="enikk-btn enikk-btn-sm !min-h-[22px] !px-2 !text-[10px]"
-								>
-									<Copy size={10} />
-									Duplicate
-								</button>
-								<button
-									type="button"
-									onClick={deleteSelection}
-									className="enikk-btn enikk-btn-sm enikk-btn-danger !min-h-[22px] !px-2 !text-[10px]"
-								>
-									<Trash2 size={10} />
-									Delete
-								</button>
-							</div>
-						</>
-					) : selectedKfInfo ? (
-						<>
-							<div className="flex flex-wrap items-center gap-2">
-								<span className="inline-flex items-center gap-1 font-bold text-[var(--accent)]">
-									<Diamond size={11} />
-									{selectedKfInfo.label}
-								</span>
-								<span className="enikk-mono text-[10.5px] text-[var(--muted)]">
-									@ {selectedKfInfo.t.toFixed(2)}s
-								</span>
-								<label className="inline-flex items-center gap-1 text-[10.5px] text-[var(--muted)]">
-									<span>Easing</span>
-									<select
-										value={selectedKfInfo.ease}
-										onChange={(e) =>
-											updateSelectedEase(e.target.value as KeyframeEase)
-										}
-										className="rounded border border-[var(--line)] bg-[var(--panel)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--text)]"
-									>
-										{KEYFRAME_EASES.map((ez) => (
-											<option key={ez.id} value={ez.id}>
-												{ez.label}
-											</option>
-										))}
-									</select>
-								</label>
-							</div>
-							<div className="flex items-center gap-1">
-								<button
-									type="button"
-									onClick={() => seekTimeline(selectedKfInfo.t)}
-									className="enikk-btn enikk-btn-sm !min-h-[22px] !px-2 !text-[10px]"
-								>
-									Jump
-								</button>
-								<button
-									type="button"
-									onClick={deleteSelection}
-									className="enikk-btn enikk-btn-sm enikk-btn-danger !min-h-[22px] !px-2 !text-[10px]"
-								>
-									<Trash2 size={10} />
-									Delete
-								</button>
-							</div>
-						</>
-					) : null}
+					<div className="flex flex-wrap items-center gap-2">
+						<span className="inline-flex items-center gap-1 font-bold text-[var(--accent)]">
+							<Diamond size={11} />
+							{selectedKfInfo.label}
+						</span>
+						<span className="enikk-mono text-[10.5px] text-[var(--muted)]">
+							@ {selectedKfInfo.t.toFixed(2)}s
+						</span>
+						<label className="inline-flex items-center gap-1 text-[10.5px] text-[var(--muted)]">
+							<span>Easing</span>
+							<select
+								value={selectedKfInfo.ease}
+								onChange={(e) => {
+									const next = KEYFRAME_EASES.find((ez) => ez.id === e.target.value);
+									if (next) updateSelectedEase(next.id);
+								}}
+								className="rounded border border-[var(--line)] bg-[var(--panel)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--text)]"
+							>
+								{KEYFRAME_EASES.map((ez) => (
+									<option key={ez.id} value={ez.id}>
+										{ez.label}
+									</option>
+								))}
+							</select>
+						</label>
+					</div>
+					<div className="flex items-center gap-1">
+						<button
+							type="button"
+							onClick={() => seekTimeline(selectedKfInfo.t)}
+							className="enikk-btn enikk-btn-sm !min-h-[22px] !px-2 !text-[10px]"
+						>
+							Jump
+						</button>
+						<button
+							type="button"
+							onClick={deleteSelection}
+							className="enikk-btn enikk-btn-sm enikk-btn-danger !min-h-[22px] !px-2 !text-[10px]"
+						>
+							<Trash2 size={10} />
+							Delete
+						</button>
+					</div>
 				</div>
 			)}
 
 			{/* ─── Main Body: Multi-Track NLE OR Curves Graph ─── */}
+			<div className="relative flex min-h-0 flex-1">
 			{viewMode === "curves" && curvesSeries ? (
-				<div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden bg-[var(--panel)] p-2.5">
+				<div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5 overflow-hidden bg-[var(--panel)] p-2.5">
 					<div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
 						<div className="flex items-center gap-2">
 							<span className="font-bold text-[var(--text)]">{curvesSeries.title}</span>
@@ -1255,7 +1492,7 @@ export function DirectorTimeline() {
 					<div className="relative min-h-0 flex-1 overflow-hidden rounded border border-[var(--line)] bg-[#0b0d12]">
 						{curvesSeries.keys.length < 2 ? (
 							<div className="grid h-full place-items-center text-center text-[11.5px] text-[var(--muted)]">
-								Add at least 2 keyframes on the focused track (Character, Camera, Stage, or FX) to inspect its curve.
+								Add at least 2 keyframes on the focused track to see its curve.
 							</div>
 						) : (
 							<CurveGraphSvg
@@ -1271,7 +1508,7 @@ export function DirectorTimeline() {
 				<div
 					ref={lanesViewportRef}
 					onWheel={handleLaneWheel}
-					className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+					className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
 				>
 					{/* Sticky Header Row: + Add Corner + Time Ruler */}
 					<div className="flex flex-none border-b border-[var(--line)] bg-[var(--surface)]">
@@ -1283,6 +1520,8 @@ export function DirectorTimeline() {
 						>
 							<button
 								type="button"
+								aria-haspopup="menu"
+								aria-expanded={addMenuOpen}
 								onClick={() => setAddMenuOpen((o) => !o)}
 								className="inline-flex h-6 items-center gap-1 rounded-full border border-[var(--card-border)] bg-[var(--panel-subtle)] px-2.5 text-[11px] font-bold text-[var(--text)] transition hover:border-[var(--accent)] hover:text-[var(--accent)]"
 							>
@@ -1295,121 +1534,22 @@ export function DirectorTimeline() {
 							</span>
 
 							{addMenuOpen && (
-								<div className="absolute left-2 top-full z-40 mt-1 flex w-60 flex-col gap-0.5 rounded-[7px] border border-[var(--card-border)] bg-[var(--panel)] p-1.5 text-[11.5px] shadow-[0_14px_34px_rgb(0_0_0/65%)]">
-									<div className="px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-[var(--muted)]">
-										Insert at {formatTimecode(currentTime)}
-									</div>
-									{activeSlot && (
-										<button
-											type="button"
-											onClick={() => {
-												pinCurrentCueOnSlot(activeSlot.id, currentTime);
-												setAddMenuOpen(false);
-											}}
-											className="flex items-center gap-2 rounded px-2 py-1.5 text-left font-semibold hover:bg-[var(--panel-subtle)]"
-										>
-											<Clapperboard size={13} className="text-[var(--cyan)]" />
-											<span>Pin Current Dance / Clip Cue</span>
-										</button>
-									)}
-									<button
-										type="button"
-										onClick={() => {
-											addCameraKeyAt(currentTime);
-											setAddMenuOpen(false);
-										}}
-										className="flex items-center gap-2 rounded px-2 py-1.5 text-left font-semibold hover:bg-[var(--panel-subtle)]"
-									>
-										<Camera size={13} className="text-[var(--accent)]" />
-										<span>Camera Keyframe (Current View)</span>
-									</button>
-									{activeSlot && (
-										<button
-											type="button"
-											onClick={() => {
-												addSlotTransformKeyAt(activeSlot.id, currentTime);
-												setAddMenuOpen(false);
-											}}
-											className="flex items-center gap-2 rounded px-2 py-1.5 text-left font-semibold hover:bg-[var(--panel-subtle)]"
-										>
-											<Diamond size={13} className="text-[var(--accent)]" />
-											<span>Character Transform Keyframe</span>
-										</button>
-									)}
-									<button
-										type="button"
-										onClick={() => {
-											addStageKeyAt(currentTime);
-											setAddMenuOpen(false);
-										}}
-										className="flex items-center gap-2 rounded px-2 py-1.5 text-left font-semibold hover:bg-[var(--panel-subtle)]"
-									>
-										<Frame size={13} className="text-[#ff6b6b]" />
-										<span>Stage Exposure / Fog Keyframe</span>
-									</button>
-									<button
-										type="button"
-										onClick={() => {
-											addFxKeyAt(currentTime);
-											setAddMenuOpen(false);
-										}}
-										className="flex items-center gap-2 rounded px-2 py-1.5 text-left font-semibold hover:bg-[var(--panel-subtle)]"
-									>
-										<Sparkles size={13} className="text-[var(--cyan)]" />
-										<span>Stage FX Snapshot Keyframe</span>
-									</button>
-									<button
-										type="button"
-										onClick={() => {
-											handleAddMarker();
-											setAddMenuOpen(false);
-										}}
-										className="flex items-center gap-2 rounded px-2 py-1.5 text-left font-semibold hover:bg-[var(--panel-subtle)]"
-									>
-										<Flag size={13} className="text-[#ef4444]" />
-										<span>Timeline Marker</span>
-									</button>
-									{slots.length < 5 && (
-										<button
-											type="button"
-											onClick={() => {
-												addSlot();
-												setAddMenuOpen(false);
-											}}
-											className="flex items-center gap-2 rounded px-2 py-1.5 text-left font-semibold hover:bg-[var(--panel-subtle)]"
-										>
-											<UserPlus size={13} className="text-[#4ade80]" />
-											<span>Add NIKKE Squad Track</span>
-										</button>
-									)}
-
-									{activeSlot && (
-										<>
-											<div className="my-1 border-t border-[var(--line)]" />
-											<div className="px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-[var(--muted)]">
-												Quick Drop Built-In Dance
-											</div>
-											<div className="max-h-28 overflow-y-auto">
-												{BUILT_IN_DANCES.slice(0, 6).map((d) => (
-													<button
-														key={d.id}
-														type="button"
-														onClick={() => {
-															pinDanceByIdOnSlot(activeSlot.id, d.id, currentTime);
-															setAddMenuOpen(false);
-														}}
-														className="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left text-[11px] hover:bg-[var(--panel-subtle)]"
-													>
-														<span className="truncate font-semibold">{d.name}</span>
-														<span className="enikk-mono text-[9.5px] text-[var(--muted)]">
-															{d.duration.toFixed(1)}s
-														</span>
-													</button>
-												))}
-											</div>
-										</>
-									)}
-								</div>
+								<AddMenu
+									anchor={addMenuRef}
+									timecode={formatTimecode(currentTime)}
+									onClose={() => setAddMenuOpen(false)}
+									onPinCue={() => activeSlot && pinCurrentCueOnSlot(activeSlot.id, currentTime)}
+									onPinDance={(id) => activeSlot && pinDanceByIdOnSlot(activeSlot.id, id, currentTime)}
+									onCameraKey={() => {
+										const camera = cameraInUse();
+										setFocusedTrack({ kind: "camera", cameraId: camera.id });
+										keyCamera(camera.id, roundFrame(currentTime));
+									}}
+									onTransformKey={() => activeSlot && addSlotTransformKeyAt(activeSlot.id, currentTime)}
+									onStageKey={() => addStageKeyAt(currentTime)}
+									onFxKey={() => addFxKeyAt(currentTime)}
+									onMarker={handleAddMarker}
+								/>
 							)}
 						</div>
 
@@ -1510,6 +1650,32 @@ export function DirectorTimeline() {
 								);
 							})}
 
+							{/* Draggable Timeline End Handle */}
+							{endHandleX >= -14 && endHandleX <= laneViewportWidth + 14 && (
+								<div
+									role="slider"
+									tabIndex={0}
+									aria-label="Timeline end"
+									aria-valuemin={MIN_TIMELINE_SEC}
+									aria-valuemax={MAX_TIMELINE_SEC}
+									aria-valuenow={Number(duration.toFixed(2))}
+									onPointerDown={startDragEndHandle}
+									onKeyDown={handleEndHandleKeyDown}
+									title={`Timeline end (${formatLengthShort(duration)}). Drag to resize length.`}
+									className="group/end absolute inset-y-0 z-25 flex w-3 -translate-x-1/2 cursor-ew-resize items-center justify-center focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+									style={{ left: `${endHandleX}px` }}
+								>
+									<span
+										aria-hidden="true"
+										className="flex h-5 w-2.5 flex-col items-center justify-center gap-[2px] rounded-[3px] border border-[var(--cyan)] bg-[var(--panel)] shadow-xs transition-colors group-hover/end:bg-[var(--cyan)]"
+									>
+										<span className="h-[1px] w-1 bg-[var(--cyan)] group-hover/end:bg-[var(--accent-ink)]" />
+										<span className="h-[1px] w-1 bg-[var(--cyan)] group-hover/end:bg-[var(--accent-ink)]" />
+										<span className="h-[1px] w-1 bg-[var(--cyan)] group-hover/end:bg-[var(--accent-ink)]" />
+									</span>
+								</div>
+							)}
+
 							{/* Playhead Cap */}
 							{playheadX >= -6 && playheadX <= laneViewportWidth + 6 && (
 								<div
@@ -1541,7 +1707,7 @@ export function DirectorTimeline() {
 
 							{/* Past-end shaded area */}
 							<div
-								className="absolute inset-y-0 right-0 bg-black/35"
+								className="absolute inset-y-0 right-0 border-l border-[var(--cyan)]/45 bg-black/35"
 								style={{ left: `${Math.max(0, secToPx(duration))}px` }}
 							/>
 
@@ -1579,7 +1745,7 @@ export function DirectorTimeline() {
 								: undefined;
 							const slotName = variant?.baseName ?? variant?.name ?? local?.name ?? `Slot #${slot.id}`;
 							const ringColor = SLOT_RING_COLORS[idx % SLOT_RING_COLORS.length];
-							const slotCues = director.danceCues.filter((c) => c.slotId === slot.id);
+							const slotCues = cues.filter((c) => c.slotId === slot.id);
 							const slotKfs: SlotTransformKeyframe[] = director.slotKeyframes[slot.id] ?? [];
 							const isExpanded = Boolean(expandedSlots[slot.id]);
 							const isFocused = focusedTrack.kind === "slot" && focusedTrack.slotId === slot.id;
@@ -1643,14 +1809,14 @@ export function DirectorTimeline() {
 													e.stopPropagation();
 													pinCurrentCueOnSlot(slot.id, currentTime);
 												}}
-												title={`Pin ${slotName}'s current dance/clip at playhead`}
+												title={`Add ${slotName}'s current clip at playhead`}
 												className="grid h-5 w-5 shrink-0 place-items-center rounded border border-transparent text-[var(--muted)] opacity-70 transition hover:border-[var(--cyan)] hover:bg-[var(--cyan-soft)] hover:text-[var(--cyan)] group-hover:opacity-100"
 											>
 												<Plus size={12} />
 											</button>
 										</div>
 
-										{/* Character Cue Lane */}
+										{/* Character Clip Lane */}
 										<div
 											onClick={(e: ReactMouseEvent<HTMLDivElement>) => {
 												if (e.target !== e.currentTarget) return;
@@ -1668,70 +1834,56 @@ export function DirectorTimeline() {
 											}}
 											className="relative flex-1 overflow-clip"
 										>
-											{slotCues.length === 0 && (
-												<span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[10.5px] text-white/25">
-													Double-click or press + to add dance / clip cue
-												</span>
-											)}
+											{realSlotIds.has(slot.id) &&
+												computeIdleGaps(slotCues, duration).map((gap) => {
+													const gx = secToPx(gap.startSec);
+													const gw = (gap.endSec - gap.startSec) * pps;
+													if (gw < 4 || gx > laneViewportWidth + 20 || gx + gw < -20) return null;
+													return (
+														<div
+															key={`${gap.startSec}-${gap.endSec}`}
+															data-idle-gap="true"
+															aria-hidden="true"
+															className="pointer-events-none absolute top-[6px] flex h-[29px] items-center justify-center overflow-hidden rounded-[6px] border border-dashed border-white/[0.13] bg-white/[0.035] px-1.5 select-none"
+															style={{ left: `${gx}px`, width: `${gw}px` }}
+														>
+															{gw >= 34 && (
+																<span className="truncate text-[10px] font-semibold tracking-wide text-white/32">
+																	Idle
+																</span>
+															)}
+														</div>
+													);
+												})}
 
 											{slotCues.map((cue) => {
 												const x = secToPx(cue.startSec);
-												const w = Math.max(18, cue.durationSec * pps);
+												const w = Math.max(20, cue.durationSec * pps);
 												if (x > laneViewportWidth + 20 || x + w < -20) return null;
 												const isSel = selection?.kind === "cue" && selection.id === cue.id;
 												const isDance = isCustomDanceId(cue.motionId);
 												const label = resolveCueLabel(cue.motionId, cue.clip, cue.label);
 												const cueVariant = !isDance ? variantMap[cue.motionId] : undefined;
+												const resting = !realCueIds.has(cue.id);
+												const loopSec = clipLoopSeconds(cue, clipCatalog);
 
 												return (
-													<div
+													<ClipBlock
 														key={cue.id}
-														onPointerDown={(e) => startDragCue(e, cue, "move")}
-														title={`${label} (${cue.startSec.toFixed(2)}s – ${(cue.startSec + cue.durationSec).toFixed(2)}s)`}
-														className={`group/clip absolute top-[5px] flex h-[31px] cursor-grab items-center gap-1.5 overflow-hidden rounded-[8px] px-2 text-[#111520] shadow-xs transition-shadow active:cursor-grabbing ${
-															isDance
-																? "bg-[#8ab8fc]"
-																: "bg-[#efcf62]"
-														} ${
-															isSel
-																? "z-10 ring-2 ring-[#ff5fae] shadow-[0_0_12px_rgba(255,95,174,0.45)]"
-																: "opacity-92 hover:opacity-100"
-														}`}
-														style={{ left: `${x}px`, width: `${w}px` }}
-													>
-														{/* Left Trim Edge Handle */}
-														<div
-															onPointerDown={(e) => startDragCue(e, cue, "left")}
-															className="absolute inset-y-0 left-0 z-20 w-2 cursor-ew-resize hover:bg-black/25"
-														/>
-
-														{/* Thumbnail or Dance Icon */}
-														{w > 56 && (
-															<div className="grid h-5 w-5 shrink-0 place-items-center overflow-hidden rounded-[5px] bg-white/55">
-																{cueVariant ? (
-																	<VariantAvatar variant={cueVariant} size={20} className="!border-0" />
-																) : (
-																	<Music2 size={12} className="text-[#1a2b4c]" />
-																)}
-															</div>
-														)}
-
-														<span className="min-w-0 flex-1 truncate text-[11.5px] font-extrabold leading-none">
-															{label}
-														</span>
-
-														{w > 96 && (cue.speed ?? 1) !== 1 && (
-															<span className="enikk-mono shrink-0 rounded bg-black/15 px-1 py-0.5 text-[9px] font-bold">
-																{cue.speed}×
-															</span>
-														)}
-
-														{/* Right Trim Edge Handle */}
-														<div
-															onPointerDown={(e) => startDragCue(e, cue, "right")}
-															className="absolute inset-y-0 right-0 z-20 w-2 cursor-ew-resize hover:bg-black/25"
-														/>
-													</div>
+														cue={cue}
+														resting={resting}
+														selected={isSel}
+														draggingEdge={clipDrag?.cueId === cue.id ? clipDrag.edge : null}
+														label={label}
+														isDance={isDance}
+														variant={cueVariant}
+														loopSec={loopSec}
+														x={x}
+														w={w}
+														pps={pps}
+														laneWidth={laneViewportWidth}
+														onStartDrag={(ev, mode) => startDragCue(ev, cue, mode)}
+													/>
 												);
 											})}
 
@@ -1834,121 +1986,26 @@ export function DirectorTimeline() {
 							);
 						})}
 
-						{/* ── 2. Camera 1 Row ── */}
-						<div
-							className={`flex h-[32px] border-b border-white/[0.07] ${
-								focusedTrack.kind === "camera" ? "bg-[var(--cyan)]/[0.06]" : ""
-							}`}
-						>
-							<div
-								onClick={() => setFocusedTrack({ kind: "camera" })}
-								className="group flex flex-none cursor-pointer items-center gap-2 border-r border-[var(--line)] bg-[var(--surface)]/80 px-2.5 hover:bg-[var(--panel-subtle)]"
-								style={{ width: `${HEAD_WIDTH}px` }}
-							>
-								<span className="grid h-5 w-5 shrink-0 place-items-center rounded-full border border-slate-400/50 bg-slate-500/20 text-slate-300">
-									<Camera size={11} />
-								</span>
-								<span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold text-[var(--text)]">
-									Camera 1
-								</span>
-								<button
-									type="button"
-									onClick={(e) => {
-										e.stopPropagation();
-										updateDirector({ cameraTrackEnabled: !director.cameraTrackEnabled });
-									}}
-									title={
-										director.cameraTrackEnabled
-											? "Mute Camera 1 track (free orbit)"
-											: "Enable Camera 1 track playback"
-									}
-									className={`grid h-5 w-5 place-items-center rounded ${
-										director.cameraTrackEnabled
-											? "text-[var(--cyan)]"
-											: "text-[var(--muted)]/50"
-									}`}
-								>
-									{director.cameraTrackEnabled ? <Eye size={12} /> : <EyeOff size={12} />}
-								</button>
-								<button
-									type="button"
-									onClick={(e) => {
-										e.stopPropagation();
-										addCameraKeyAt(currentTime);
-									}}
-									title="Capture live camera angle at playhead"
-									className="grid h-5 w-5 place-items-center rounded text-[var(--muted)] hover:bg-[var(--cyan-soft)] hover:text-[var(--cyan)]"
-								>
-									<Plus size={12} />
-								</button>
-							</div>
-
-							<div
-								onClick={(e) => {
-									if (e.target !== e.currentTarget) return;
-									const rect = e.currentTarget.getBoundingClientRect();
-									setFocusedTrack({ kind: "camera" });
-									setSelection(null);
-									seekTimeline(clamp(roundFrame(pxToSec(e.clientX - rect.left)), 0, duration));
-								}}
-								onDoubleClick={(e) => {
-									if (e.target !== e.currentTarget) return;
-									const rect = e.currentTarget.getBoundingClientRect();
-									addCameraKeyAt(clamp(roundFrame(pxToSec(e.clientX - rect.left)), 0, duration));
-								}}
-								className="relative flex-1 overflow-clip"
-							>
-								{director.cameraKeyframes.length === 0 && (
-									<span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[10px] text-white/22">
-										Double-click or press + to snapshot camera angles
-									</span>
-								)}
-								{director.cameraKeyframes.map((kf: DirectorCameraKeyframe, i) => {
-									const next = director.cameraKeyframes[i + 1];
-									const kx = secToPx(kf.t);
-									const nextX = next ? secToPx(next.t) : null;
-									const isSel = selection?.kind === "camKf" && selection.id === kf.id;
-									return (
-										<div key={kf.id}>
-											{nextX !== null && (
-												<div
-													className={`pointer-events-none absolute top-1/2 h-[2px] -translate-y-1/2 ${
-														kf.ease === "hold"
-															? "border-t border-dashed border-[var(--cyan)]/60 bg-transparent"
-															: "bg-[var(--cyan)]/60"
-													}`}
-													style={{
-														left: `${kx}px`,
-														width: `${Math.max(0, nextX - kx)}px`,
-													}}
-												/>
-											)}
-											{kx >= -12 && kx <= laneViewportWidth + 12 && (
-												<button
-													type="button"
-													onPointerDown={(e) =>
-														startDragTimedItem(
-															e,
-															kf.id,
-															kf.t,
-															{ kind: "camKf", id: kf.id },
-															(nextT) => updateDirectorCameraKeyframe(kf.id, { t: nextT }),
-														)
-													}
-													title={`${kf.label} (${kf.fov}° FOV · ${kf.ease}) @ ${kf.t.toFixed(2)}s`}
-													className={`absolute top-1/2 z-20 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rotate-45 border ${
-														isSel
-															? "scale-125 border-white bg-[#ff5fae]"
-															: "border-black bg-[var(--cyan)] hover:scale-115"
-													}`}
-													style={{ left: `${kx}px` }}
-												/>
-											)}
-										</div>
-									);
-								})}
-							</div>
-						</div>
+						{/* ── 2. Live picture, cameras, then lights / overlays / sounds ── */}
+						{director.cameras.some(isCameraPlaced) && <LiveRow lane={lane} />}
+						{director.cameras.map((camera) => (
+							<CameraRow
+								key={camera.id}
+								camera={camera}
+								lane={lane}
+								focused={focusedTrack.kind === "camera" && focusedTrack.cameraId === camera.id}
+								onFocus={() => setFocusedTrack({ kind: "camera", cameraId: camera.id })}
+							/>
+						))}
+						{director.items.map((item) => (
+							<ItemRow
+								key={item.id}
+								item={item}
+								lane={lane}
+								focused={focusedTrack.kind === "item" && focusedTrack.itemId === item.id}
+								onFocus={() => setFocusedTrack({ kind: "item", itemId: item.id })}
+							/>
+						))}
 
 						{/* ── 3. Mounted Props Rows ── */}
 						{props.map((prop) => {
@@ -2277,6 +2334,30 @@ export function DirectorTimeline() {
 					</div>
 				</div>
 			)}
+			</div>
+
+			{clipDrag &&
+				createPortal(
+					<div
+						data-clip-drag-readout="true"
+						className="enikk-mono pointer-events-none fixed z-50 -translate-x-1/2 -translate-y-full whitespace-nowrap rounded-[5px] border border-[var(--accent)] bg-[var(--panel)] px-2 py-0.5 text-[11px] font-bold text-[var(--text)] shadow-[var(--shadow-panel)]"
+						style={{
+							left: `${clamp(clipDrag.anchorX, 44, window.innerWidth - 44)}px`,
+							top: `${Math.max(8, clipDrag.anchorY - 6)}px`,
+						}}
+					>
+						{formatClipDuration(clipDrag.durationSec)}
+						{clipDrag.loop &&
+							clipDrag.loopSec !== null &&
+							clipDrag.loopSec > 1e-3 &&
+							Math.round((clipDrag.durationSec / clipDrag.loopSec) * 10) > 10 && (
+								<span className="ml-1.5 text-[var(--accent)]">
+									×{formatRepeatCount(clipDrag.durationSec / clipDrag.loopSec)}
+								</span>
+							)}
+					</div>,
+					document.querySelector(".redesign") ?? document.body,
+				)}
 		</section>
 	);
 }

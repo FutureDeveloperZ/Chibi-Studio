@@ -541,7 +541,7 @@ async function createMediabunnyWebmWriter(
 	) {
 		audioSource = new AudioBufferSource({
 			codec: "opus",
-			quality: new Quality(160_000),
+			quality: new Quality({ bitrate: 160_000 }),
 		});
 		output.addAudioTrack(audioSource);
 	}

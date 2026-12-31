@@ -307,7 +307,7 @@ interface VmdBoneKey {
 	interp: Uint8Array; // 64 bytes (4 cubic Bézier curves)
 }
 
-function evalVmdBezier(x1b: number, y1b: number, x2b: number, y2b: number, t: number): number {
+export function evalVmdBezier(x1b: number, y1b: number, x2b: number, y2b: number, t: number): number {
 	const x1 = x1b / 127;
 	const y1 = y1b / 127;
 	const x2 = x2b / 127;

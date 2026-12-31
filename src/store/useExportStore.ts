@@ -14,6 +14,8 @@ export interface ExportResult {
 }
 
 export interface ExportJobStore {
+	/** The window with the export options. `open` is the one showing progress and the result. */
+	setupOpen: boolean;
 	open: boolean;
 	running: boolean;
 	format: ExportFormat | null;
@@ -25,6 +27,7 @@ export interface ExportJobStore {
 	result: ExportResult | null;
 	abortController: AbortController | null;
 
+	setSetupOpen: (setupOpen: boolean) => void;
 	startJob: (format: ExportFormat, totalFrames: number) => AbortController;
 	updateProgress: (phase: string, currentFrame: number, totalFrames: number, progress: number) => void;
 	finishJob: (result: ExportResult) => void;
@@ -34,6 +37,7 @@ export interface ExportJobStore {
 }
 
 export const useExportStore = create<ExportJobStore>((set, get) => ({
+	setupOpen: false,
 	open: false,
 	running: false,
 	format: null,
@@ -45,6 +49,8 @@ export const useExportStore = create<ExportJobStore>((set, get) => ({
 	result: null,
 	abortController: null,
 
+	setSetupOpen: (setupOpen) => set({ setupOpen }),
+
 	startJob: (format, totalFrames) => {
 		const prev = get().result;
 		if (prev?.url) URL.revokeObjectURL(prev.url);
@@ -53,6 +59,7 @@ export const useExportStore = create<ExportJobStore>((set, get) => ({
 
 		const ac = new AbortController();
 		set({
+			setupOpen: false,
 			open: true,
 			running: true,
 			format,

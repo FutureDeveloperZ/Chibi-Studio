@@ -1,4 +1,15 @@
 import { create } from "zustand";
+import { evaluateItemPose, hasDirectorContent } from "../engine/DirectorEngine";
+import { clearSpan, idleClipOf, type NewClip, placeClips, resizeClip, restingClip } from "../engine/directorClips";
+import {
+	createDefaultDirector,
+	duplicateItem,
+	newId,
+	removeCamera,
+	restoreDirector,
+	sortByTime,
+	upsertByTime,
+} from "../engine/directorDefaults";
 import type {
 	ActorFilters,
 	BeatSyncState,
@@ -7,16 +18,24 @@ import type {
 	CameraPathKeyframe,
 	CameraPreset,
 	CameraRigSettings,
+	CameraView,
 	CaptureFrameCallbacks,
 	CustomDanceEntry,
 	CustomStage3DEntry,
+	CameraPose,
+	DirectorCamera,
+	DirectorCameraCut,
 	DirectorCameraKeyframe,
 	DirectorDanceCue,
+	DirectorItem,
+	DirectorSelection,
 	DirectorState,
 	ExportSettings,
+	ExportSubject,
 	FormationPresetId,
 	GalleryAlbum,
 	GizmoMode,
+	ItemKeyframe,
 	LeftMode,
 	LocalModelEntry,
 	MountedProp,
@@ -137,23 +156,6 @@ export function createDefaultStageFx(): StageFxSettings {
 		particles: "off",
 		intensity: 75,
 		beatReactive: true,
-	};
-}
-
-export function createDefaultDirector(): DirectorState {
-	return {
-		drawerOpen: false,
-		durationSec: null,
-		autoKeyframe: false,
-		snap: true,
-		cameraTrackEnabled: true,
-		danceCues: [],
-		slotKeyframes: {},
-		propKeyframes: {},
-		cameraKeyframes: [],
-		stageKeyframes: [],
-		fxKeyframes: [],
-		markers: [],
 	};
 }
 
@@ -284,6 +286,90 @@ function defaultSinglePanel(): boolean {
 	return window.matchMedia("(max-width: 900px), (max-width: 1180px) and (pointer: coarse)").matches;
 }
 
+export const MAX_TIMELINE_SEC = 600;
+
+function isObjectSelection(sel: DirectorSelection | null): boolean {
+	return (
+		sel?.kind === "item" || sel?.kind === "itemKf" || sel?.kind === "camera" || sel?.kind === "camKf"
+	);
+}
+
+/**
+ * The clips to edit. A character with nothing on their track shows what they're doing anyway, so
+ * the first change to that clip has to put it on the track.
+ */
+export function editableCues(
+	s: Pick<StudioStore, "slots" | "director" | "timeline" | "variantMap" | "runtime">,
+): DirectorDanceCue[] {
+	const used = new Set(s.director.danceCues.map((c) => c.slotId));
+	const resting = s.slots
+		.filter((slot) => !used.has(slot.id))
+		.map((slot) => restingClip(slot, s.timeline.duration, s, s.timeline.chainSequence));
+	return [...s.director.danceCues, ...resting];
+}
+
+/** Keeps other characters' resting clips off their tracks: only the edited one becomes real. */
+function withCues(
+	s: Pick<StudioStore, "director">,
+	slotId: number,
+	cues: DirectorDanceCue[],
+): Pick<StudioStore, "director"> {
+	const danceCues = [
+		...s.director.danceCues.filter((c) => c.slotId !== slotId),
+		...cues.filter((c) => c.slotId === slotId),
+	].sort((a, b) => a.startSec - b.startSec);
+	return { director: { ...s.director, danceCues } };
+}
+
+/** A Director scene is a finished shot with its own stage; a character is mostly cut out for use elsewhere. */
+function subjectOf(director: DirectorState): ExportSubject {
+	return director.drawerOpen || hasDirectorContent(director) ? "director" : "character";
+}
+
+function exportSettingsFor(s: StudioStore, subject: ExportSubject): Partial<StudioStore> {
+	const { exportSettings: now, otherExportSettings } = s;
+	const next: ExportSettings = otherExportSettings ?? {
+		...now,
+		format: "mp4",
+		aspect: now.aspect === "1:1" ? "16:9" : now.aspect,
+		resolution: 1080,
+		fps: 30,
+		background: "stage",
+		loops: 1,
+		fileName: "",
+	};
+	return {
+		exportSubject: subject,
+		exportSettings: { ...next, showViewfinder: now.showViewfinder },
+		otherExportSettings: now,
+	};
+}
+
+/** Cameras, cuts, clips and items have their settings in the Adjust panel, so selecting one brings it up. */
+function showSettings(ui: StudioStore["ui"], sel: DirectorSelection | null): StudioStore["ui"] {
+	if (!isObjectSelection(sel) && sel?.kind !== "cut" && sel?.kind !== "cue") return ui;
+	return { ...ui, right: "adjust", rightOpen: ui.rightOpen || !defaultSinglePanel() };
+}
+
+// Every item's pose is a flat bag of numbers, so moving and keyframing work the same for all of them.
+// The casts re-join a pose with the item kind it was just read from.
+function withRestingPose(item: DirectorItem, patch: Record<string, number>): DirectorItem {
+	return { ...item, pose: { ...item.pose, ...patch } } as DirectorItem;
+}
+
+function withItemKey(item: DirectorItem, patch: Record<string, number>, t: number): DirectorItem {
+	const now = evaluateItemPose<Record<string, number>>(item, t);
+	const at = item.keyframes.find((k) => Math.abs(k.t - t) < 1 / 60);
+	const next = { t, ease: at?.ease ?? "smooth", pose: { ...now, ...patch } };
+	return { ...item, keyframes: upsertByTime<ItemKeyframe<Record<string, number>>>(item.keyframes, next, "ikf") } as DirectorItem;
+}
+
+function withoutItemKey(item: DirectorItem, keyId: string): DirectorItem {
+	const gone = item.keyframes.find((k) => k.id === keyId);
+	const keyframes = item.keyframes.filter((k) => k.id !== keyId);
+	return { ...item, keyframes, pose: keyframes.length === 0 && gone ? gone.pose : item.pose } as DirectorItem;
+}
+
 export interface StudioStore {
 	// Theme & preferences
 	theme: SiteTheme;
@@ -312,6 +398,11 @@ export interface StudioStore {
 
 	// Headless director / hidden timeline state
 	director: DirectorState;
+	directorSelection: DirectorSelection | null;
+	cameraView: CameraView;
+	tetherCameraId: string | null;
+	/** Latest message for the viewport toast; `seq` tells repeats apart. */
+	notice: { seq: number; kind: "ok" | "error"; message: string } | null;
 
 	// UI state
 	ui: {
@@ -346,7 +437,10 @@ export interface StudioStore {
 	camera: { preset: CameraPreset; revision: number };
 	timeline: TimelineState;
 	viewport: ViewportMetrics;
+	/** The settings for what's being exported now. Each subject keeps its own. */
 	exportSettings: ExportSettings;
+	exportSubject: ExportSubject;
+	otherExportSettings: ExportSettings | null;
 
 	// Imperative engine hook registration
 	sceneBridge: CaptureFrameCallbacks | null;
@@ -429,8 +523,11 @@ export interface StudioStore {
 	clearCameraKeyframes: () => void;
 	setDirectorDrawerOpen: (open: boolean) => void;
 	updateDirector: (patch: Partial<DirectorState>) => void;
-	addDirectorDanceCue: (cue: Omit<DirectorDanceCue, "id">) => string;
+	/** Puts clips on a character's track one after another, over anything already there. */
+	placeDirectorClips: (slotId: number, clips: NewClip[], startSec: number) => string[];
 	updateDirectorDanceCue: (id: string, patch: Partial<Omit<DirectorDanceCue, "id">>) => void;
+	/** Growing a clip pushes the ones after it along. A drag passes the clips it started from. */
+	resizeDirectorDanceCue: (id: string, durationSec: number, from?: DirectorDanceCue[]) => void;
 	splitDirectorDanceCue: (id: string, atSec: number) => void;
 	duplicateDirectorDanceCue: (id: string) => void;
 	removeDirectorDanceCue: (id: string) => void;
@@ -441,9 +538,36 @@ export interface StudioStore {
 	upsertPropKeyframe: (propId: string, kf: Omit<PropTransformKeyframe, "id">) => void;
 	updatePropKeyframe: (propId: string, id: string, patch: Partial<Omit<PropTransformKeyframe, "id">>) => void;
 	removePropKeyframe: (propId: string, id: string) => void;
-	upsertDirectorCameraKeyframe: (kf: Omit<DirectorCameraKeyframe, "id">) => void;
-	updateDirectorCameraKeyframe: (id: string, patch: Partial<Omit<DirectorCameraKeyframe, "id">>) => void;
-	removeDirectorCameraKeyframe: (id: string) => void;
+	setDirectorSelection: (selection: DirectorSelection | null) => void;
+	setCameraView: (view: CameraView) => void;
+	notify: (kind: "ok" | "error", message: string) => void;
+	addDirectorCamera: (camera: DirectorCamera) => void;
+	/** Moves a camera: at `t` if it's keyframed (or Auto-keyframe is on), else for good. */
+	poseDirectorCamera: (id: string, pose: CameraPose, t: number) => void;
+	/** While set, the next thing clicked in the viewport is what this camera tracks. */
+	setTetherCamera: (id: string | null) => void;
+	/** `null` fits the timeline to what's on it. */
+	setTimelineLength: (sec: number | null) => void;
+	updateDirectorCamera: (id: string, patch: Partial<Omit<DirectorCamera, "id">>) => void;
+	removeDirectorCamera: (id: string) => void;
+	upsertDirectorCameraKeyframe: (cameraId: string, kf: Omit<DirectorCameraKeyframe, "id">) => void;
+	updateDirectorCameraKeyframe: (
+		cameraId: string,
+		id: string,
+		patch: Partial<Omit<DirectorCameraKeyframe, "id">>,
+	) => void;
+	removeDirectorCameraKeyframe: (cameraId: string, id: string) => void;
+	cutToCamera: (cameraId: string, t: number) => void;
+	updateCameraCut: (id: string, patch: Partial<Omit<DirectorCameraCut, "id">>) => void;
+	removeCameraCut: (id: string) => void;
+	addDirectorItem: (item: DirectorItem) => void;
+	updateDirectorItem: (id: string, change: (item: DirectorItem) => DirectorItem) => void;
+	/** Moves part of an item: writes a keyframe at `t` once it has any (or Auto-keyframe is on). */
+	poseDirectorItem: (id: string, patch: Record<string, number>, t: number) => void;
+	keyDirectorItem: (id: string, t: number) => void;
+	duplicateDirectorItem: (id: string) => void;
+	removeDirectorItem: (id: string) => void;
+	removeDirectorSelection: () => void;
 	upsertStageKeyframe: (kf: Omit<StageKeyframe, "id">) => void;
 	updateStageKeyframe: (id: string, patch: Partial<Omit<StageKeyframe, "id">>) => void;
 	removeStageKeyframe: (id: string) => void;
@@ -502,6 +626,10 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 	},
 	userStages: [],
 	director: createDefaultDirector(),
+	directorSelection: null,
+	cameraView: { kind: "live" },
+	tetherCameraId: null,
+	notice: null,
 
 	ui: {
 		left: "characters",
@@ -577,14 +705,22 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 		customWidth: 1080,
 		customHeight: 1080,
 		resolution: 720,
-		fps: 30,
+		fps: 25,
 		background: "transparent",
 		solidColor: "#101112",
 		alphaCutoff: 128,
 		quality: "balanced",
 		showViewfinder: false,
 		includeAudio: true,
+		format: "gif",
+		fileName: "",
+		loops: 1,
+		gifColors: 256,
+		gifDither: "none",
+		gifPlays: 0,
 	},
+	exportSubject: "character",
+	otherExportSettings: null,
 
 	sceneBridge: null,
 
@@ -762,7 +898,12 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 	triggerSearchFocus: () =>
 		set((s) => ({ ui: { ...s.ui, searchTrigger: s.ui.searchTrigger + 1 } })),
 
-	setActiveId: (activeId) => set({ activeId, selectedProp: null }),
+	setActiveId: (activeId) =>
+		set((s) => ({
+			activeId,
+			selectedProp: null,
+			directorSelection: isObjectSelection(s.directorSelection) ? null : s.directorSelection,
+		})),
 
 	addSlot: (actor) => {
 		const { slots, variants } = get();
@@ -801,6 +942,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 			activeId: activeId === id ? nextSlots[0].id : activeId,
 			runtime: nextRuntime,
 			props: s.props.map((p) => (p.slotId === id ? { ...p, slotId: null, bone: "" } : p)),
+			...withCues(s, id, []),
 		}));
 	},
 
@@ -840,6 +982,17 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 					},
 				};
 			}),
+			// Their own moves on the timeline carry over to whoever takes their place.
+			director: {
+				...s.director,
+				danceCues: s.director.danceCues.map((c) =>
+					syncMotionIfSame &&
+					c.slotId === id &&
+					c.motionId === s.slots.find((x) => x.id === id)?.actor
+						? { ...c, motionId: actor }
+						: c,
+				),
+			},
 		}));
 	},
 
@@ -1145,7 +1298,11 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 			selectedProp: s.selectedProp === id ? null : s.selectedProp,
 		})),
 
-	setSelectedProp: (selectedProp) => set({ selectedProp }),
+	setSelectedProp: (selectedProp) =>
+		set((s) => ({
+			selectedProp,
+			directorSelection: isObjectSelection(s.directorSelection) ? null : s.directorSelection,
+		})),
 
 	updateSlotWalkPath: (id, patch) =>
 		set((s) => ({
@@ -1282,59 +1439,54 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
 	setDirectorDrawerOpen: (drawerOpen) =>
 		set((s) => {
-			const hasAny =
-				s.director.danceCues.length > 0 ||
-				s.director.cameraKeyframes.length > 0 ||
-				s.director.stageKeyframes.length > 0 ||
-				s.director.fxKeyframes.length > 0 ||
-				s.director.markers.length > 0 ||
-				Object.values(s.director.slotKeyframes).some((l) => l.length > 0) ||
-				Object.values(s.director.propKeyframes).some((l) => l.length > 0);
-			return {
-				director: {
-					...s.director,
-					drawerOpen,
-					durationSec: drawerOpen
-						? s.director.durationSec === null && s.timeline.duration < 8
+			const { durationSec, durationFixed } = s.director;
+			const keeps = durationFixed || (!drawerOpen && hasDirectorContent(s.director));
+			const director: DirectorState = {
+				...s.director,
+				drawerOpen,
+				durationSec: keeps
+					? durationSec
+					: !drawerOpen
+						? null
+						: durationSec === null && s.timeline.duration < 8
 							? 20
-							: s.director.durationSec
-						: hasAny
-							? s.director.durationSec
-							: null,
-				},
+							: durationSec,
 			};
+			return { director };
 		}),
 
 	updateDirector: (patch) =>
 		set((s) => ({ director: { ...s.director, ...patch } })),
 
-	addDirectorDanceCue: (cue) => {
-		const id = `cue-${crypto.randomUUID().slice(0, 8)}`;
-		set((s) => {
-			const next: DirectorDanceCue = { ...cue, id };
-			return {
-				director: {
-					...s.director,
-					danceCues: [...s.director.danceCues, next].sort((a, b) => a.startSec - b.startSec),
-				},
-			};
-		});
-		return id;
+	placeDirectorClips: (slotId, clips, startSec) => {
+		const st = get();
+		// A resting clip gives way to what's added: it stops there instead of coming back afterwards.
+		const resting = !st.director.danceCues.some((c) => c.slotId === slotId);
+		const track = resting ? clearSpan(editableCues(st), slotId, startSec, Infinity) : st.director.danceCues;
+		const placed = placeClips(track, slotId, clips, startSec);
+		set((s) => withCues(s, slotId, placed.cues));
+		return placed.ids;
 	},
 
 	updateDirectorDanceCue: (id, patch) =>
-		set((s) => ({
-			director: {
-				...s.director,
-				danceCues: s.director.danceCues
-					.map((c) => (c.id === id ? { ...c, ...patch } : c))
-					.sort((a, b) => a.startSec - b.startSec),
-			},
-		})),
+		set((s) => {
+			const cues = editableCues(s);
+			const target = cues.find((c) => c.id === id);
+			if (!target) return {};
+			return withCues(s, target.slotId, cues.map((c) => (c === target ? { ...c, ...patch } : c)));
+		}),
+
+	resizeDirectorDanceCue: (id, durationSec, from) =>
+		set((s) => {
+			const cues = from ?? editableCues(s);
+			const target = cues.find((c) => c.id === id);
+			return target ? withCues(s, target.slotId, resizeClip(cues, id, durationSec)) : {};
+		}),
 
 	splitDirectorDanceCue: (id, atSec) =>
 		set((s) => {
-			const target = s.director.danceCues.find((c) => c.id === id);
+			const cues = editableCues(s);
+			const target = cues.find((c) => c.id === id);
 			if (!target) return {};
 			const minPiece = 0.15;
 			if (
@@ -1344,52 +1496,53 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 				return {};
 			}
 			const leftDur = Number((atSec - target.startSec).toFixed(3));
-			const rightDur = Number((target.durationSec - leftDur).toFixed(3));
-			const speed = target.speed ?? 1;
-			const leftCue: DirectorDanceCue = { ...target, durationSec: leftDur };
-			const rightCue: DirectorDanceCue = {
+			const right: DirectorDanceCue = {
 				...target,
-				id: `cue-${crypto.randomUUID().slice(0, 8)}`,
+				id: newId("cue"),
 				startSec: Number(atSec.toFixed(3)),
-				durationSec: rightDur,
-				offsetSec: Number(((target.offsetSec ?? 0) + leftDur * speed).toFixed(3)),
+				durationSec: Number((target.durationSec - leftDur).toFixed(3)),
+				offsetSec: Number(((target.offsetSec ?? 0) + leftDur * (target.speed ?? 1)).toFixed(3)),
 			};
-			return {
-				director: {
-					...s.director,
-					danceCues: [
-						...s.director.danceCues.filter((c) => c.id !== id),
-						leftCue,
-						rightCue,
-					].sort((a, b) => a.startSec - b.startSec),
-				},
-			};
+			const left = { ...target, durationSec: leftDur };
+			return withCues(s, target.slotId, [...cues.filter((c) => c !== target), left, right]);
 		}),
 
 	duplicateDirectorDanceCue: (id) =>
 		set((s) => {
-			const target = s.director.danceCues.find((c) => c.id === id);
+			const cues = editableCues(s);
+			const target = cues.find((c) => c.id === id);
 			if (!target) return {};
 			const copy: DirectorDanceCue = {
 				...target,
-				id: `cue-${crypto.randomUUID().slice(0, 8)}`,
+				id: newId("cue"),
 				startSec: Number((target.startSec + target.durationSec).toFixed(3)),
 			};
-			return {
-				director: {
-					...s.director,
-					danceCues: [...s.director.danceCues, copy].sort((a, b) => a.startSec - b.startSec),
-				},
-			};
+			return withCues(s, target.slotId, [...cues, copy]);
 		}),
 
-	removeDirectorDanceCue: (id) =>
+	removeDirectorDanceCue: (id) => {
+		const st = get();
+		const cues = editableCues(st);
+		const target = cues.find((c) => c.id === id);
+		const slot = st.slots.find((x) => x.id === target?.slotId);
+		if (!target || !slot) return;
+		const left = cues.filter((c) => c !== target && c.slotId === slot.id);
+		const idle = idleClipOf(slot, st);
+		if (left.length === 0 && target.motionId === slot.actor && target.clip === idle && !st.director.danceCues.includes(target)) {
+			st.notify("ok", "The idle plays whenever nothing else does. Add a dance or motion to replace it.");
+			return;
+		}
 		set((s) => ({
-			director: {
-				...s.director,
-				danceCues: s.director.danceCues.filter((c) => c.id !== id),
-			},
-		})),
+			...withCues(s, slot.id, left),
+			// With an empty track they'd go back to the motion picked outside Director, which may well be
+			// the one that was just deleted.
+			...(left.length === 0 && {
+				slots: s.slots.map((x) =>
+					x.id === slot.id ? { ...x, motion: x.actor, clip: idle, clipChain: [] } : x,
+				),
+			}),
+		}));
+	},
 
 	clearDirectorDanceCues: (slotId) =>
 		set((s) => ({
@@ -1492,44 +1645,206 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 			},
 		})),
 
-	upsertDirectorCameraKeyframe: (kf) =>
-		set((s) => {
-			const existing = s.director.cameraKeyframes;
-			const hitIdx = existing.findIndex((k) => Math.abs(k.t - kf.t) < 1 / 60);
-			const nextKf: DirectorCameraKeyframe = {
-				...kf,
-				id: hitIdx >= 0 ? existing[hitIdx].id : `dcam-${crypto.randomUUID().slice(0, 8)}`,
-			};
-			const nextList =
-				hitIdx >= 0
-					? existing.map((k, idx) => (idx === hitIdx ? nextKf : k))
-					: [...existing, nextKf].sort((a, b) => a.t - b.t);
-			return {
-				director: {
-					...s.director,
-					cameraTrackEnabled: true,
-					cameraKeyframes: nextList,
-				},
-			};
-		}),
+	setDirectorSelection: (directorSelection) =>
+		set((s) => ({
+			directorSelection,
+			selectedProp: isObjectSelection(directorSelection) ? null : s.selectedProp,
+			ui: showSettings(s.ui, directorSelection),
+		})),
 
-	updateDirectorCameraKeyframe: (id, patch) =>
+	setCameraView: (cameraView) => set({ cameraView }),
+
+	notify: (kind, message) =>
+		set((s) => ({ notice: { seq: (s.notice?.seq ?? 0) + 1, kind, message } })),
+
+	addDirectorCamera: (camera) =>
+		set((s) => ({
+			director: { ...s.director, cameras: [...s.director.cameras, camera] },
+			directorSelection: { kind: "camera", id: camera.id },
+			selectedProp: null,
+			ui: showSettings(s.ui, { kind: "camera", id: camera.id }),
+		})),
+
+	poseDirectorCamera: (id, pose, t) => {
+		const cam = get().director.cameras.find((c) => c.id === id);
+		if (!cam || cam.vmd) return;
+		if (cam.keyframes.length === 0 && !get().director.autoKeyframe) {
+			get().updateDirectorCamera(id, { pose });
+			return;
+		}
+		const at = cam.keyframes.find((k) => Math.abs(k.t - t) < 1 / 60);
+		get().upsertDirectorCameraKeyframe(id, {
+			...pose,
+			t,
+			label: at?.label ?? `Shot ${cam.keyframes.length + 1}`,
+			ease: at?.ease ?? "smooth",
+		});
+	},
+
+	setTetherCamera: (tetherCameraId) => set({ tetherCameraId }),
+
+	setTimelineLength: (sec) =>
 		set((s) => ({
 			director: {
 				...s.director,
-				cameraKeyframes: s.director.cameraKeyframes
-					.map((k) => (k.id === id ? { ...k, ...patch } : k))
-					.sort((a, b) => a.t - b.t),
+				durationSec: sec === null ? null : Math.max(0.5, Math.min(MAX_TIMELINE_SEC, sec)),
+				durationFixed: sec !== null,
 			},
 		})),
 
-	removeDirectorCameraKeyframe: (id) =>
+	updateDirectorCamera: (id, patch) =>
 		set((s) => ({
 			director: {
 				...s.director,
-				cameraKeyframes: s.director.cameraKeyframes.filter((k) => k.id !== id),
+				cameras: s.director.cameras.map((c) => (c.id === id ? { ...c, ...patch } : c)),
 			},
 		})),
+
+	removeDirectorCamera: (id) =>
+		set((s) => ({
+			director: { ...s.director, ...removeCamera(s.director, id) },
+			directorSelection: null,
+			cameraView:
+				s.cameraView.kind === "camera" && s.cameraView.id === id ? { kind: "live" } : s.cameraView,
+		})),
+
+	upsertDirectorCameraKeyframe: (cameraId, kf) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				cameras: s.director.cameras.map((c) =>
+					c.id === cameraId ? { ...c, keyframes: upsertByTime(c.keyframes, kf, "dcam") } : c,
+				),
+			},
+		})),
+
+	updateDirectorCameraKeyframe: (cameraId, id, patch) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				cameras: s.director.cameras.map((c) =>
+					c.id === cameraId
+						? {
+								...c,
+								keyframes: sortByTime(c.keyframes.map((k) => (k.id === id ? { ...k, ...patch } : k))),
+							}
+						: c,
+				),
+			},
+		})),
+
+	removeDirectorCameraKeyframe: (cameraId, id) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				cameras: s.director.cameras.map((c) => {
+					if (c.id !== cameraId) return c;
+					const gone = c.keyframes.find((k) => k.id === id);
+					const keyframes = c.keyframes.filter((k) => k.id !== id);
+					// Losing its last keyframe leaves the camera standing where that keyframe was.
+					const pose =
+						keyframes.length === 0 && gone
+							? { position: gone.position, target: gone.target, fov: gone.fov, roll: gone.roll }
+							: c.pose;
+					return { ...c, keyframes, pose };
+				}),
+			},
+		})),
+
+	cutToCamera: (cameraId, t) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				cameraTrackEnabled: true,
+				cameraCuts: upsertByTime(s.director.cameraCuts, { t, cameraId, blendSec: 0 }, "cut"),
+			},
+		})),
+
+	updateCameraCut: (id, patch) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				cameraCuts: sortByTime(
+					s.director.cameraCuts.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+				),
+			},
+		})),
+
+	removeCameraCut: (id) =>
+		set((s) => ({
+			director: { ...s.director, cameraCuts: s.director.cameraCuts.filter((c) => c.id !== id) },
+		})),
+
+	addDirectorItem: (item) =>
+		set((s) => ({
+			director: { ...s.director, items: [...s.director.items, item] },
+			directorSelection: { kind: "item", id: item.id },
+			selectedProp: null,
+			ui: showSettings(s.ui, { kind: "item", id: item.id }),
+		})),
+
+	updateDirectorItem: (id, change) =>
+		set((s) => ({
+			director: {
+				...s.director,
+				items: s.director.items.map((i) => (i.id === id ? change(i) : i)),
+			},
+		})),
+
+	poseDirectorItem: (id, patch, t) =>
+		get().updateDirectorItem(id, (item) =>
+			item.keyframes.length > 0 || get().director.autoKeyframe
+				? withItemKey(item, patch, t)
+				: withRestingPose(item, patch),
+		),
+
+	keyDirectorItem: (id, t) => get().updateDirectorItem(id, (item) => withItemKey(item, {}, t)),
+
+	duplicateDirectorItem: (id) => {
+		const item = get().director.items.find((i) => i.id === id);
+		if (item) get().addDirectorItem(duplicateItem(item));
+	},
+
+	removeDirectorItem: (id) =>
+		set((s) => ({
+			director: { ...s.director, items: s.director.items.filter((i) => i.id !== id) },
+			directorSelection: isObjectSelection(s.directorSelection) ? null : s.directorSelection,
+		})),
+
+	removeDirectorSelection: () => {
+		const st = get();
+		const sel = st.directorSelection;
+		if (!sel) return;
+		set({ directorSelection: null });
+		switch (sel.kind) {
+			case "cue":
+				return st.removeDirectorDanceCue(sel.id);
+			case "slotKf":
+				return st.removeSlotKeyframe(sel.slotId, sel.id);
+			case "propKf":
+				return st.removePropKeyframe(sel.propId, sel.id);
+			case "camera":
+				return st.removeDirectorCamera(sel.id);
+			case "camKf":
+				return st.removeDirectorCameraKeyframe(sel.cameraId, sel.id);
+			case "cut":
+				return st.removeCameraCut(sel.id);
+			case "item":
+				return st.removeDirectorItem(sel.id);
+			case "itemKf":
+				return st.updateDirectorItem(sel.itemId, (item) => withoutItemKey(item, sel.id));
+			case "stageKf":
+				return st.removeStageKeyframe(sel.id);
+			case "fxKf":
+				return st.removeFxKeyframe(sel.id);
+			case "marker":
+				return st.removeTimelineMarker(sel.id);
+			default: {
+				const _exhaustive: never = sel;
+				return _exhaustive;
+			}
+		}
+	},
 
 	upsertStageKeyframe: (kf) =>
 		set((s) => {
@@ -1636,6 +1951,8 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 				...createDefaultDirector(),
 				drawerOpen: s.director.drawerOpen,
 			},
+			directorSelection: null,
+			cameraView: { kind: "live" },
 		})),
 
 	updateStage: (patch) =>
@@ -1770,9 +2087,16 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 				...scene.timeline,
 				seekRevision: s.timeline.seekRevision + 1,
 			},
-			director: scene.director
-				? { ...createDefaultDirector(), ...scene.director }
-				: createDefaultDirector(),
+			director: restoreDirector(scene.director),
+			directorSelection: null,
+			cameraView: { kind: "live" },
 		}));
 	},
 }));
+
+// Opening Director, adding to it, clearing it or loading a scene can all change what an export is of.
+useStudioStore.subscribe((s, before) => {
+	if (s.director === before.director) return;
+	const subject = subjectOf(s.director);
+	if (subject !== s.exportSubject) useStudioStore.setState(exportSettingsFor(s, subject));
+});

@@ -10,6 +10,7 @@ import {
 	X,
 } from "lucide-react";
 import { getAutoChainForClip, getClipCategory } from "../services/nkasCatalog";
+import { addClips } from "../services/directorActions";
 import { useStudioStore } from "../store/useStudioStore";
 import type { ClipSummary, NkasChibiVariant } from "../types/studio";
 import { CompactVariantSelect, VariantAvatar } from "./ActorPicker";
@@ -251,39 +252,17 @@ export function MotionBrowser() {
 	const applyMotion = (donorId: string, clipName: string, chain?: string[]) => {
 		const st = useStudioStore.getState();
 		if (st.director.drawerOpen) {
-			const slotCues = st.director.danceCues.filter((c) => c.slotId === activeSlot.id);
-			const endOfLast = slotCues.reduce(
-				(max, c) => Math.max(max, c.startSec + c.durationSec),
-				0,
-			);
-			const startSec =
-				slotCues.length > 0
-					? Number(endOfLast.toFixed(2))
-					: st.timeline.playing
-						? 0
-						: Number(Math.max(0, st.timeline.time).toFixed(2));
 			const donor = st.variantMap[donorId];
-			const clipsToAdd = chain && chain.length > 1 ? chain : [clipName];
-			let cursor = startSec;
-			for (const cName of clipsToAdd) {
-				const meta = donor?.clips[cName] ?? runtime?.localActorClips?.[cName];
-				const dur = Number(Math.max(0.3, meta?.duration ?? 1.5).toFixed(2));
-				st.addDirectorDanceCue({
-					slotId: activeSlot.id,
-					startSec: Number(cursor.toFixed(2)),
-					durationSec: dur,
+			const names = chain && chain.length > 1 ? chain : [clipName];
+			addClips(
+				[activeSlot.id],
+				names.map((name) => ({
 					motionId: donorId,
-					clip: cName,
-					label: donor ? `${donor.baseName || donor.name}: ${cName}` : cName,
-					speed: 1,
-					offsetSec: 0,
-					loop: Boolean(meta?.loop),
-					blendSec: 0.15,
-				});
-				cursor += dur;
-			}
-			st.seekTimeline(startSec);
-			updateTimeline({ playing: true });
+					clip: name,
+					label: donor ? `${donor.baseName || donor.name}: ${name}` : name,
+					seconds: Math.max(0.3, (donor?.clips[name] ?? runtime?.localActorClips?.[name])?.duration ?? 1.5),
+				})),
+			);
 			return;
 		}
 		setSlotMotion(activeSlot.id, donorId, clipName);

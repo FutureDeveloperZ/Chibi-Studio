@@ -1,5 +1,7 @@
+import { itemEnd } from "../engine/DirectorEngine";
+import { isMediaItem, mediaPlayback, mediaVolumeAt } from "../engine/MediaPlayback";
 import { jukeboxStreamUrl, useAudioStore } from "../store/useAudioStore";
-import type { ExportSettings } from "../types/studio";
+import type { DirectorItem } from "../types/studio";
 
 export const EXPORT_AUDIO_SAMPLE_RATE = 48_000;
 export const EXPORT_AUDIO_CHANNELS = 2;
@@ -19,89 +21,131 @@ function interruptible<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T>
 	});
 }
 
+export interface ExportAudioSpan {
+	startSec: number; // timeline second the export begins at
+	durationSec: number; // length of the finished file
+	speed: number; // timeline seconds per finished second
+	items: DirectorItem[];
+}
+
+/** The Jukebox track from where it's playing now, looped, with gentle fades at a cut. */
+async function addJukebox(
+	ctx: OfflineAudioContext,
+	durationSec: number,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	const audioState = useAudioStore.getState();
+	const { activeTrack, currentTime } = audioState;
+	const gain = audioState.effectiveBgmGain();
+	if (!activeTrack || gain <= 0.0001) return false;
+
+	// Plain GET with zero custom headers to satisfy NKAS CORS policy.
+	const response = await fetch(jukeboxStreamUrl(activeTrack.bgm), { signal });
+	if (!response.ok) return false;
+	const rawBytes = await interruptible(response.arrayBuffer(), signal);
+	if (rawBytes.byteLength === 0) return false;
+	const decoded = await interruptible(ctx.decodeAudioData(rawBytes), signal);
+	if (decoded.duration <= 0) return false;
+
+	const startOffset =
+		Number.isFinite(currentTime) && currentTime > 0.05 && currentTime < decoded.duration - 0.05
+			? currentTime
+			: 0;
+	const source = ctx.createBufferSource();
+	source.buffer = decoded;
+	source.loop = true;
+
+	const gainNode = ctx.createGain();
+	const fadeOut = Math.min(FADE_OUT_SEC, durationSec * 0.25);
+	const fadeOutStart = Math.max(0, durationSec - fadeOut);
+	if (startOffset > 0) {
+		gainNode.gain.setValueAtTime(0, 0);
+		gainNode.gain.linearRampToValueAtTime(gain, Math.min(FADE_IN_MIDTRACK_SEC, fadeOutStart));
+	} else {
+		gainNode.gain.setValueAtTime(gain, 0);
+	}
+	if (fadeOut > 0) {
+		gainNode.gain.setValueAtTime(gain, fadeOutStart);
+		gainNode.gain.linearRampToValueAtTime(0, durationSec);
+	}
+	source.connect(gainNode).connect(ctx.destination);
+	source.start(0, startOffset);
+	source.stop(durationSec);
+	return true;
+}
+
+/** One sound row, or the sound of one video, wherever it falls inside the exported stretch. */
+async function addItemSound(
+	ctx: OfflineAudioContext,
+	item: DirectorItem,
+	{ startSec, durationSec, speed }: ExportAudioSpan,
+	master: number,
+	signal?: AbortSignal,
+): Promise<boolean> {
+	if (!item.visible || !isMediaItem(item) || item.kind === "image") return false;
+	if (item.kind === "screen" && item.media === "image") return false;
+	const asset = mediaPlayback.asset(item.mediaId);
+	if (!asset) return false;
+
+	const spanEnd = startSec + durationSec * speed;
+	const from = Math.max(startSec, item.startSec);
+	const until = Math.min(spanEnd, itemEnd(item, spanEnd));
+	if (until <= from) return false;
+
+	const bytes = await interruptible(asset.blob.arrayBuffer(), signal);
+	const decoded = await interruptible(ctx.decodeAudioData(bytes), signal);
+	let offset = from - item.startSec + item.offsetSec;
+	if (item.loop) offset %= decoded.duration;
+	else if (offset >= decoded.duration) return false;
+
+	const source = ctx.createBufferSource();
+	source.buffer = decoded;
+	source.loop = item.loop;
+	source.playbackRate.value = speed;
+	const gainNode = ctx.createGain();
+	const at = (from - startSec) / speed;
+	const length = (until - from) / speed;
+	const steps = Math.max(2, Math.min(4000, Math.ceil(length * 30)));
+	const curve = Float32Array.from(
+		{ length: steps },
+		(_, i) => mediaVolumeAt(item, from + ((until - from) * i) / (steps - 1)) * master,
+	);
+	gainNode.gain.setValueCurveAtTime(curve, at, length);
+	source.connect(gainNode).connect(ctx.destination);
+	source.start(at, offset);
+	source.stop(at + length);
+	return true;
+}
+
 /**
- * Prepares an exact `durationSec` 48 kHz stereo `AudioBuffer` from the active NKAS Jukebox
- * track with active gain and a gentle 60 ms fade-out, ready for `mediabunny` audio muxing.
+ * Mixes an exact `durationSec` 48 kHz stereo `AudioBuffer` from the active NKAS Jukebox track and
+ * every sound and video in the scene, ready for `mediabunny` audio muxing.
  *
- * Returns `null` if audio export is disabled, muted, no track is active, or if fetching /
- * decoding fails — so video export never aborts due to audio issues.
+ * Returns `null` if there's nothing to hear. A track that can't be fetched or decoded (a video with
+ * no sound, say) is left out, so video export never aborts due to audio issues.
  */
 export async function prepareExportAudio(
-	durationSec: number,
-	exportSettings: Pick<ExportSettings, "includeAudio">,
+	span: ExportAudioSpan,
 	signal?: AbortSignal,
 ): Promise<AudioBuffer | null> {
-	if (!exportSettings.includeAudio || !Number.isFinite(durationSec) || durationSec <= 0) {
-		return null;
-	}
-	if (signal?.aborted) {
-		return null;
-	}
+	const { durationSec, items } = span;
+	const { muted, master } = useAudioStore.getState();
+	if (muted || !Number.isFinite(durationSec) || durationSec <= 0) return null;
+	if (signal?.aborted || typeof OfflineAudioContext === "undefined") return null;
 
-	const audioState = useAudioStore.getState();
-	const { activeTrack, muted, currentTime } = audioState;
-	const gain = audioState.effectiveBgmGain();
-	if (!activeTrack || muted || gain <= 0.0001) {
-		return null;
-	}
-
-	if (typeof OfflineAudioContext === "undefined") {
-		return null;
-	}
-
+	const ctx = new OfflineAudioContext(
+		EXPORT_AUDIO_CHANNELS,
+		Math.max(1, Math.round(durationSec * EXPORT_AUDIO_SAMPLE_RATE)),
+		EXPORT_AUDIO_SAMPLE_RATE,
+	);
+	await interruptible(mediaPlayback.ready(items), signal).catch(() => undefined);
+	const added = await Promise.all([
+		addJukebox(ctx, durationSec, signal).catch(() => false),
+		...items.map((item) => addItemSound(ctx, item, span, master, signal).catch(() => false)),
+	]);
+	if (signal?.aborted || !added.includes(true)) return null;
 	try {
-		const streamUrl = jukeboxStreamUrl(activeTrack.bgm);
-		// Plain GET with zero custom headers to satisfy NKAS CORS policy.
-		const response = await fetch(streamUrl, { signal });
-		if (!response.ok) return null;
-
-		const rawBytes = await interruptible(response.arrayBuffer(), signal);
-		if (signal?.aborted || rawBytes.byteLength === 0) return null;
-
-		const frameCount = Math.max(1, Math.round(durationSec * EXPORT_AUDIO_SAMPLE_RATE));
-		const offlineCtx = new OfflineAudioContext(
-			EXPORT_AUDIO_CHANNELS,
-			frameCount,
-			EXPORT_AUDIO_SAMPLE_RATE,
-		);
-
-		const decoded = await interruptible(offlineCtx.decodeAudioData(rawBytes.slice(0)), signal);
-		if (signal?.aborted || decoded.duration <= 0) return null;
-
-		const startOffset =
-			Number.isFinite(currentTime) && currentTime > 0.05 && currentTime < decoded.duration - 0.05
-				? currentTime
-				: 0;
-
-		const source = offlineCtx.createBufferSource();
-		source.buffer = decoded;
-		source.loop = true;
-
-		const gainNode = offlineCtx.createGain();
-		const fadeOut = Math.min(FADE_OUT_SEC, durationSec * 0.25);
-		const fadeOutStart = Math.max(0, durationSec - fadeOut);
-
-		if (startOffset > 0) {
-			const fadeIn = Math.min(FADE_IN_MIDTRACK_SEC, fadeOutStart);
-			gainNode.gain.setValueAtTime(0, 0);
-			gainNode.gain.linearRampToValueAtTime(gain, fadeIn);
-		} else {
-			gainNode.gain.setValueAtTime(gain, 0);
-		}
-
-		if (fadeOut > 0) {
-			gainNode.gain.setValueAtTime(gain, fadeOutStart);
-			gainNode.gain.linearRampToValueAtTime(0, durationSec);
-		}
-
-		source.connect(gainNode);
-		gainNode.connect(offlineCtx.destination);
-		source.start(0, startOffset);
-		source.stop(durationSec);
-
-		const rendered = await interruptible(offlineCtx.startRendering(), signal);
-		if (signal?.aborted) return null;
-		return rendered;
+		return await interruptible(ctx.startRendering(), signal);
 	} catch {
 		return null;
 	}
@@ -210,7 +254,7 @@ export async function muxAudioIntoVideoBlob(
 					? createAacPrimingBuffer(audioBuffer.sampleRate, audioBuffer.numberOfChannels)
 					: null;
 			const audioSource = new AudioBufferSource(
-				{ codec: audioCodec, quality: new Quality(160_000) },
+				{ codec: audioCodec, quality: new Quality({ bitrate: 160_000 }) },
 				{ startTimestamp: prime ? -prime.duration : 0 },
 			);
 			output.addAudioTrack(audioSource);
@@ -252,4 +296,33 @@ export async function muxAudioIntoVideoBlob(
 	} catch {
 		return videoBlob;
 	}
+}
+
+/** 16-bit WAV, which everything can open. */
+export function encodeWav(audio: AudioBuffer): Blob {
+	const channels = Array.from({ length: audio.numberOfChannels }, (_, i) => audio.getChannelData(i));
+	const frameBytes = channels.length * 2;
+	const dataBytes = audio.length * frameBytes;
+	const view = new DataView(new ArrayBuffer(44 + dataBytes));
+	const text = (at: number, s: string) => [...s].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+	text(0, "RIFF");
+	view.setUint32(4, 36 + dataBytes, true);
+	text(8, "WAVEfmt ");
+	view.setUint32(16, 16, true);
+	view.setUint16(20, 1, true);
+	view.setUint16(22, channels.length, true);
+	view.setUint32(24, audio.sampleRate, true);
+	view.setUint32(28, audio.sampleRate * frameBytes, true);
+	view.setUint16(32, frameBytes, true);
+	view.setUint16(34, 16, true);
+	text(36, "data");
+	view.setUint32(40, dataBytes, true);
+	let at = 44;
+	for (let i = 0; i < audio.length; i++) {
+		for (const channel of channels) {
+			view.setInt16(at, Math.max(-1, Math.min(1, channel[i])) * 32767, true);
+			at += 2;
+		}
+	}
+	return new Blob([view.buffer], { type: "audio/wav" });
 }

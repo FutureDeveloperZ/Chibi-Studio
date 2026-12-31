@@ -1,7 +1,12 @@
 import type {
+	CameraPose,
+	CameraView,
+	DirectorCamera,
 	DirectorCameraKeyframe,
 	DirectorDanceCue,
+	DirectorItem,
 	DirectorState,
+	ItemKeyframe,
 	KeyframeEase,
 	PropTransformKeyframe,
 	Slot,
@@ -12,6 +17,7 @@ import type {
 	Vec3,
 } from "../types/studio";
 import { getWalkPathCycleDuration } from "./PathWalker";
+import { evaluateVmdCamera, vmdCameraDuration } from "./VmdCamera";
 
 export const KEYFRAME_EASES: Array<{ id: KeyframeEase; label: string }> = [
 	{ id: "smooth", label: "Flowing" },
@@ -173,12 +179,6 @@ export interface EvaluatedPropTransform extends EvaluatedTransform {
 	visible: boolean;
 }
 
-export interface EvaluatedCameraPose {
-	position: Vec3;
-	target: Vec3;
-	fov: number;
-}
-
 export interface EvaluatedStageOverrides {
 	animeAngle: number;
 	exposure: number;
@@ -303,35 +303,22 @@ export function evaluatePropTransformTrack(
 }
 
 /**
- * Evaluates Director Camera Track keyframes (in exact timeline seconds) with
- * per-keyframe easing (`smooth`, `ease`, `linear`, `hold` instant cut, etc.).
+ * Evaluates one camera's keyframes (in exact timeline seconds) with per-keyframe
+ * easing (`smooth`, `ease`, `linear`, `hold` instant cut, etc.).
  */
 export function evaluateDirectorCameraTrack(
-	keys: DirectorCameraKeyframe[] | undefined,
+	keys: DirectorCameraKeyframe[],
 	timeSec: number,
-): EvaluatedCameraPose | null {
-	if (!keys || keys.length === 0) return null;
-	if (keys.length === 1) {
-		return {
-			position: [...keys[0].position],
-			target: [...keys[0].target],
-			fov: keys[0].fov || 38,
-		};
-	}
+): CameraPose | null {
+	if (keys.length === 0) return null;
 	const i = findKeyIndex(keys, timeSec);
-	if (i < 0) {
+	if (i < 0 || i >= keys.length - 1) {
+		const k = keys[Math.max(0, i)];
 		return {
-			position: [...keys[0].position],
-			target: [...keys[0].target],
-			fov: keys[0].fov || 38,
-		};
-	}
-	if (i >= keys.length - 1) {
-		const last = keys[keys.length - 1];
-		return {
-			position: [...last.position],
-			target: [...last.target],
-			fov: last.fov || 38,
+			position: [...k.position],
+			target: [...k.target],
+			fov: k.fov || 38,
+			roll: k.roll ?? 0,
 		};
 	}
 	const a = keys[i];
@@ -341,7 +328,163 @@ export function evaluateDirectorCameraTrack(
 		position: sampleVec3Track(keys, i, u, (k) => k.position),
 		target: sampleVec3Track(keys, i, u, (k) => k.target),
 		fov: clamp(sampleScalarTrack(keys, i, u, (k) => k.fov || 38), 12, 100),
+		roll: sampleScalarTrack(keys, i, u, (k) => k.roll ?? 0),
 	};
+}
+
+/** A camera that has never been placed doesn't move the view. */
+export function isCameraPlaced(cam: DirectorCamera): boolean {
+	return cam.pose !== null || cam.keyframes.length > 0 || cam.vmd !== null;
+}
+
+/** Turns a camera towards what it tracks. Only the scene knows where that is. */
+export type FollowTrack = (cam: DirectorCamera, pose: CameraPose) => CameraPose;
+
+export function evaluateCamera(
+	cam: DirectorCamera,
+	timeSec: number,
+	follow?: FollowTrack,
+): CameraPose | null {
+	if (cam.vmd) return evaluateVmdCamera(cam.vmd, timeSec);
+	const pose = evaluateDirectorCameraTrack(cam.keyframes, timeSec) ?? cam.pose;
+	return pose && follow ? follow(cam, pose) : pose;
+}
+
+export interface LiveSegment {
+	cutId: string | null; // null = the opening camera, before any cut
+	cameraId: string;
+	startSec: number;
+	endSec: number;
+}
+
+/** The live picture as back-to-back stretches of one camera each. */
+export function liveSegments(
+	director: Pick<DirectorState, "cameras" | "cameraCuts">,
+	durationSec: number,
+): LiveSegment[] {
+	const first = director.cameras.find(isCameraPlaced);
+	if (!first) return [];
+	const segments: LiveSegment[] = [];
+	const cuts = director.cameraCuts;
+	if (cuts.length === 0 || cuts[0].t > EPS) {
+		segments.push({
+			cutId: null,
+			cameraId: first.id,
+			startSec: 0,
+			endSec: Math.min(cuts[0]?.t ?? durationSec, durationSec),
+		});
+	}
+	cuts.forEach((c, i) => {
+		if (c.t >= durationSec) return;
+		segments.push({
+			cutId: c.id,
+			cameraId: c.cameraId,
+			startSec: c.t,
+			endSec: Math.min(cuts[i + 1]?.t ?? durationSec, durationSec),
+		});
+	});
+	return segments;
+}
+
+export function liveCameraAt(
+	director: Pick<DirectorState, "cameras" | "cameraCuts">,
+	timeSec: number,
+): DirectorCamera | null {
+	const i = findKeyIndex(director.cameraCuts, timeSec);
+	const cutTo = i >= 0 ? director.cameraCuts[i].cameraId : null;
+	return (
+		director.cameras.find((c) => c.id === cutTo) ?? director.cameras.find(isCameraPlaced) ?? null
+	);
+}
+
+function mixPose(a: CameraPose, b: CameraPose, k: number): CameraPose {
+	const mix = (x: number, y: number) => x + (y - x) * k;
+	const mixVec = (x: Vec3, y: Vec3): Vec3 => [mix(x[0], y[0]), mix(x[1], y[1]), mix(x[2], y[2])];
+	return {
+		position: mixVec(a.position, b.position),
+		target: mixVec(a.target, b.target),
+		fov: mix(a.fov, b.fov),
+		roll: mix(a.roll ?? 0, b.roll ?? 0),
+	};
+}
+
+export function evaluateLiveCamera(
+	director: Pick<DirectorState, "cameras" | "cameraCuts" | "cameraTrackEnabled">,
+	timeSec: number,
+	follow?: FollowTrack,
+): CameraPose | null {
+	if (!director.cameraTrackEnabled) return null;
+	const cam = liveCameraAt(director, timeSec);
+	const pose = cam && evaluateCamera(cam, timeSec, follow);
+	if (!pose) return null;
+
+	const cut = director.cameraCuts[findKeyIndex(director.cameraCuts, timeSec)];
+	if (!cut || cut.blendSec <= 0 || timeSec >= cut.t + cut.blendSec) return pose;
+	const before = liveCameraAt(director, cut.t - 1 / 240);
+	const from = before && cut.t > 0 ? evaluateCamera(before, timeSec, follow) : null;
+	return from ? mixPose(from, pose, evaluateEase("ease", (timeSec - cut.t) / cut.blendSec)) : pose;
+}
+
+/** Where the viewport camera should be, or `null` to leave it to the user. */
+export function evaluateViewCamera(
+	director: DirectorState,
+	view: CameraView,
+	timeSec: number,
+	follow?: FollowTrack,
+): CameraPose | null {
+	switch (view.kind) {
+		case "free":
+			return null;
+		case "live":
+			return evaluateLiveCamera(director, timeSec, follow);
+		case "camera": {
+			const cam = director.cameras.find((c) => c.id === view.id);
+			return cam ? evaluateCamera(cam, timeSec, follow) : null;
+		}
+	}
+}
+
+// ─── Lights, overlays, screens & sounds ─────────────────────────────────────
+
+/** Samples every number in an item's pose; keyframes win over the resting pose. */
+export function evaluateItemPose<P extends Record<string, number>>(
+	item: { pose: P; keyframes: ItemKeyframe<P>[] },
+	timeSec: number,
+): P {
+	const keys = item.keyframes;
+	if (keys.length === 0) return item.pose;
+	const i = findKeyIndex(keys, timeSec);
+	if (i < 0 || i >= keys.length - 1) return keys[Math.max(0, i)].pose;
+	const u = clamp((timeSec - keys[i].t) / Math.max(keys[i + 1].t - keys[i].t, 1e-5), 0, 1);
+	const out: Record<string, number> = {};
+	for (const name of Object.keys(item.pose)) {
+		out[name] = sampleScalarTrack(keys, i, u, (k) => k.pose[name]);
+	}
+	return out as P;
+}
+
+export function itemEnd(item: DirectorItem, timelineEnd: number): number {
+	return item.durationSec === null
+		? Math.max(timelineEnd, item.startSec)
+		: item.startSec + item.durationSec;
+}
+
+export function isItemOn(item: DirectorItem, timeSec: number): boolean {
+	return item.visible && timeSec >= item.startSec - EPS && timeSec < itemEnd(item, Infinity) - EPS;
+}
+
+/** 0..1 for an item that fades at either end. An open-ended item has no end to fade out at. */
+export function itemFade(
+	item: { startSec: number; durationSec: number | null; fadeIn: number; fadeOut: number },
+	timeSec: number,
+): number {
+	const local = timeSec - item.startSec;
+	const up = item.fadeIn > 0 ? clamp(local / item.fadeIn, 0, 1) : 1;
+	const down =
+		item.fadeOut > 0 && item.durationSec !== null
+			? clamp((item.durationSec - local) / item.fadeOut, 0, 1)
+			: 1;
+	return Math.min(up, down);
 }
 
 /**
@@ -415,26 +558,28 @@ export function evaluateStageFxTrack(
 	};
 }
 
+/** Every moment something is authored to happen, so the timeline can be long enough for all of it. */
+export function directorEndTimes(director: DirectorState): number[] {
+	return [
+		...director.danceCues.map((c) => c.startSec + Math.max(0.1, c.durationSec)),
+		...Object.values(director.slotKeyframes).flatMap((l) => l.map((k) => k.t)),
+		...Object.values(director.propKeyframes).flatMap((l) => l.map((k) => k.t)),
+		...director.cameras.flatMap((c) => c.keyframes.map((k) => k.t)),
+		...director.cameras.flatMap((c) => (c.vmd ? [c.vmd.startSec + vmdCameraDuration(c.vmd)] : [])),
+		...director.cameraCuts.map((c) => c.t),
+		...director.items.map((i) => itemEnd(i, 0)),
+		...director.items.flatMap((i) => i.keyframes.map((k) => k.t)),
+		...director.stageKeyframes.map((k) => k.t),
+		...director.fxKeyframes.map((k) => k.t),
+		...director.markers.map((m) => m.t),
+	];
+}
+
 /**
- * Returns true if any Director track has cues or keyframes authored.
+ * Returns true if any Director track has cues, cameras, items or keyframes authored.
  */
 export function hasDirectorContent(director: DirectorState): boolean {
-	if (
-		director.danceCues.length > 0 ||
-		director.cameraKeyframes.length > 0 ||
-		director.stageKeyframes.length > 0 ||
-		director.fxKeyframes.length > 0 ||
-		director.markers.length > 0
-	) {
-		return true;
-	}
-	for (const list of Object.values(director.slotKeyframes)) {
-		if (list.length > 0) return true;
-	}
-	for (const list of Object.values(director.propKeyframes)) {
-		if (list.length > 0) return true;
-	}
-	return false;
+	return directorEndTimes(director).length > 0 || director.cameras.some(isCameraPlaced);
 }
 
 /**
@@ -447,6 +592,7 @@ export function computeDirectorDuration(
 	director: DirectorState,
 	baseClipDuration: number,
 ): number {
+	if (director.durationFixed && director.durationSec) return director.durationSec;
 	let duration = Math.max(baseClipDuration, 1 / 30);
 
 	if (
@@ -466,20 +612,7 @@ export function computeDirectorDuration(
 		}
 	}
 
-	for (const c of director.danceCues) {
-		const endSec = c.startSec + Math.max(0.1, c.durationSec);
-		if (endSec > duration) duration = endSec;
-	}
-	for (const list of Object.values(director.slotKeyframes)) {
-		for (const k of list) if (k.t > duration) duration = k.t;
-	}
-	for (const list of Object.values(director.propKeyframes)) {
-		for (const k of list) if (k.t > duration) duration = k.t;
-	}
-	for (const k of director.cameraKeyframes) if (k.t > duration) duration = k.t;
-	for (const k of director.stageKeyframes) if (k.t > duration) duration = k.t;
-	for (const k of director.fxKeyframes) if (k.t > duration) duration = k.t;
-	for (const m of director.markers) if (m.t > duration) duration = m.t;
+	for (const t of directorEndTimes(director)) if (t > duration) duration = t;
 
 	return duration;
 }

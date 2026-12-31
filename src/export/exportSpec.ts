@@ -2,6 +2,8 @@ import type {
 	ExportAspect,
 	ExportFormat,
 	ExportSettings,
+	GifColors,
+	GifDither,
 	GifQuality,
 	TimelineState,
 	ViewportMetrics,
@@ -23,6 +25,7 @@ export interface OutputSize {
 export interface ClipTimingSpec {
 	startSec: number;
 	endSec: number;
+	/** Timeline seconds one run through covers. */
 	clipSpanSec: number;
 	durationSec: number;
 	fps: number;
@@ -47,7 +50,9 @@ export interface GifInitMessage {
 	transparent: boolean;
 	alphaCutoff: number;
 	quality: GifQuality;
-	loop: boolean;
+	colors: GifColors;
+	dither: GifDither;
+	plays: number;
 }
 
 export type GifWorkerMessage =
@@ -68,6 +73,7 @@ export type ExportWorkerReply =
 export const ASPECT_PRESETS: readonly ExportAspect[] = [
 	"1:1",
 	"4:3",
+	"4:5",
 	"16:9",
 	"9:16",
 	"free",
@@ -76,12 +82,13 @@ export const ASPECT_PRESETS: readonly ExportAspect[] = [
 
 export const RESOLUTION_PRESETS: readonly ("original" | number)[] = [
 	"original",
-	256,
+	240,
+	360,
 	480,
 	720,
 	1080,
-	1280,
-	1920,
+	1440,
+	2160,
 ];
 
 /**
@@ -98,6 +105,8 @@ export function parseAspectRatio(
 			return 1;
 		case "4:3":
 			return 4 / 3;
+		case "4:5":
+			return 4 / 5;
 		case "16:9":
 			return 16 / 9;
 		case "9:16":
@@ -128,7 +137,7 @@ export function formatAspectLabel(
  * so GIF exports are capped at 50 FPS.
  */
 export function exportFps(format: ExportFormat, requestedFps: number): number {
-	const safe = Math.max(1, Math.round(Number.isFinite(requestedFps) ? requestedFps : 30));
+	const safe = Math.max(1, Number.isFinite(requestedFps) ? requestedFps : 30);
 	return format === "gif" ? Math.min(safe, 50) : safe;
 }
 
@@ -206,8 +215,8 @@ export function computeOutputSize(
 			width = Math.max(1, Math.round(cropW * dpr));
 			height = Math.max(1, Math.round(cropH * dpr));
 		} else {
-			const targetLongEdge = Math.max(16, Math.min(8192, Math.round(settings.resolution)));
-			const scale = targetLongEdge / Math.max(1, cropW, cropH);
+			const shortEdge = Math.max(16, Math.min(4320, Math.round(settings.resolution)));
+			const scale = Math.min(shortEdge / Math.min(cropW, cropH), 8192 / Math.max(cropW, cropH));
 			width = Math.max(1, Math.round(cropW * scale));
 			height = Math.max(1, Math.round(cropH * scale));
 		}
@@ -237,6 +246,7 @@ export function computeClipTiming(
 	timeline: Pick<TimelineState, "duration" | "trimStart" | "trimEnd" | "speed">,
 	requestedFps: number,
 	format: ExportFormat,
+	loops = 1,
 ): ClipTimingSpec {
 	const fps = exportFps(format, requestedFps);
 	const rawDuration =
@@ -252,7 +262,7 @@ export function computeClipTiming(
 	const endSec = Math.max(startSec, Math.min(rawDuration, rawEnd));
 	const clipSpanSec = Math.max(0.05, endSec - startSec);
 	const speed = Number.isFinite(timeline.speed) && timeline.speed > 0 ? timeline.speed : 1;
-	const durationSec = clipSpanSec / speed;
+	const durationSec = (clipSpanSec * loops) / speed;
 	const durationCs = gifDurationCs(durationSec);
 
 	if (format === "still") {
@@ -280,7 +290,7 @@ export function computeClipTiming(
 			durationSec,
 			fps,
 			frames,
-			stepSec: clipSpanSec / frames,
+			stepSec: (clipSpanSec * loops) / frames,
 			durationCs,
 		};
 	}
@@ -310,6 +320,8 @@ export function exportExtension(format: ExportFormat): string {
 			return "mp4";
 		case "webm":
 			return "webm";
+		case "wav":
+			return "wav";
 	}
 }
 
@@ -325,6 +337,8 @@ export function exportMimeType(format: ExportFormat): string {
 			return "video/mp4";
 		case "webm":
 			return "video/webm";
+		case "wav":
+			return "audio/wav";
 	}
 }
 
@@ -360,4 +374,15 @@ export function buildExportFilename(
 	const clipSlug = slugSegment(clip, "pose");
 	const ext = exportExtension(format);
 	return `enikk-${actorSlug}-${clipSlug}.${ext}`;
+}
+
+/** A typed name as a safe file name, or `null` if nothing usable was typed. */
+export function customFilename(name: string, format: ExportFormat): string | null {
+	const cleaned = name
+		.replace(/[\\/:*?"<>|]/g, "")
+		.replace(/\s+/g, " ")
+		.trim()
+		.replace(/^\.+|\.+$/g, "")
+		.slice(0, 120);
+	return cleaned ? `${cleaned}.${exportExtension(format)}` : null;
 }

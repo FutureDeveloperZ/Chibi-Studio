@@ -1,9 +1,10 @@
 import type { CustomDanceEntry, CustomStage3DEntry, Stage3DPackMeta } from "../types/studio";
 
 const DB_NAME = "enikk-chibi-studio-user-assets";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_DANCES = "dances";
 const STORE_STAGES = "stages";
+const STORE_MEDIA = "media";
 
 export interface StoredDanceRecord {
 	meta: CustomDanceEntry;
@@ -18,6 +19,13 @@ export interface StoredStageRecord {
 	packMeta?: Stage3DPackMeta;
 	skyboxBuffer?: ArrayBuffer;
 	skyboxMime?: string;
+}
+
+/** A picture, video or sound the user added to a scene. */
+export interface StoredMediaRecord {
+	id: string;
+	name: string;
+	blob: Blob;
 }
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
@@ -37,8 +45,15 @@ function openDb(): Promise<IDBDatabase | null> {
 				if (!db.objectStoreNames.contains(STORE_STAGES)) {
 					db.createObjectStore(STORE_STAGES, { keyPath: "meta.id" });
 				}
+				if (!db.objectStoreNames.contains(STORE_MEDIA)) {
+					db.createObjectStore(STORE_MEDIA, { keyPath: "id" });
+				}
 			};
-			req.onsuccess = () => resolve(req.result);
+			req.onsuccess = () => {
+				// Let a newer version of the studio in another tab upgrade the database.
+				req.result.onversionchange = () => req.result.close();
+				resolve(req.result);
+			};
 			req.onerror = () => resolve(null);
 		} catch {
 			resolve(null);
@@ -171,5 +186,29 @@ export async function deleteUserStageRecord(id: string): Promise<void> {
 		tx.objectStore(STORE_STAGES).delete(id);
 		tx.oncomplete = () => resolve();
 		tx.onerror = () => resolve();
+	});
+}
+
+/** Resolves `false` when the browser wouldn't keep the file (private window, no space left). */
+export async function saveMedia(record: StoredMediaRecord): Promise<boolean> {
+	const db = await openDb();
+	if (!db) return false;
+	return new Promise((resolve) => {
+		const tx = db.transaction(STORE_MEDIA, "readwrite");
+		tx.objectStore(STORE_MEDIA).put(record);
+		tx.oncomplete = () => resolve(true);
+		tx.onerror = () => resolve(false);
+		tx.onabort = () => resolve(false);
+	});
+}
+
+export async function getMedia(id: string): Promise<StoredMediaRecord | null> {
+	const db = await openDb();
+	if (!db) return null;
+	return new Promise((resolve) => {
+		const tx = db.transaction(STORE_MEDIA, "readonly");
+		const req = tx.objectStore(STORE_MEDIA).get(id);
+		req.onsuccess = () => resolve((req.result as StoredMediaRecord | undefined) ?? null);
+		req.onerror = () => resolve(null);
 	});
 }
