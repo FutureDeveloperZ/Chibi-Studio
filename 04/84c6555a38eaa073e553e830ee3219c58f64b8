@@ -1,0 +1,62 @@
+src/store/useAutosaveStore.ts
+  s_527704bfe60095::t_67f4e5ffc8aa78 1-372
+  s_527704bfe60095::t_25a88fc62db817 373-379
+src/engine/MediaPlayback.ts
+  s_9e062e45499f6d::t_fc1ef65965090d 133-138,152,155,157,159-161
+src/store/useStudioStore.ts
+  s_9e062e45499f6d::t_fc1ef65965090d 458-459,799-800
+  s_9e062e45499f6d::t_c7d3412d61a06a 801
+tests/autosaveStorage.test.ts
+  s_527704bfe60095::t_67f4e5ffc8aa78 1-185,188-575
+  s_527704bfe60095::t_f5e18d00e0d56a 186-187
+src/services/customAssetStore.ts
+  s_9e062e45499f6d::t_fc1ef65965090d 31-34,96-99,105,109-118,138-139,151,164-167,173,177-186,206-207,219
+src/engine/SceneManager.ts
+  s_9e062e45499f6d::t_fc1ef65965090d 400-401,1096-1115
+  s_9e062e45499f6d::t_bde02e9f195747 1116
+src/types/studio.ts
+  s_9e062e45499f6d::t_fc1ef65965090d 798-801
+src/services/cstudioArchive.ts
+  s_9e062e45499f6d::t_544ceb3cde98f0 1-479,481-783,785-811,813-961
+  s_527704bfe60095::t_f6ac2f5f7a6fef 480,784,812
+src/services/autosaveStorage.ts
+  s_527704bfe60095::t_b94952bf3c49ca 303
+  s_527704bfe60095::t_f6ac2f5f7a6fef 1-109,112-116,118-206,210-302,304-403
+  s_527704bfe60095::t_67f4e5ffc8aa78 110-111,117,207-209
+tests/cstudioArchive.test.ts
+  s_9e062e45499f6d::t_aa8b50e223fa9a 1-571
+tests/autosaveController.test.ts
+  s_56e300c36652e3::t_94ff2665234e88 1-289
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0484c6555a38eaa073e553e830ee3219c58f64b8",
+  "prompts": {},
+  "sessions": {
+    "s_527704bfe60095": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5b6657b9-4f94-4e4c-8f26-6946d130818d",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    },
+    "s_56e300c36652e3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2cd55-62c4-7ce2-a8db-ded2239d0bb2",
+        "model": "unknown"
+      },
+      "human_author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    },
+    "s_9e062e45499f6d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b2900590-0c5b-4c5e-ba6e-3ac6c68e84cc",
+        "model": "unknown"
+      },
+      "human_author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    }
+  }
+}
