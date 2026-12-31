@@ -455,6 +455,8 @@ export interface StudioStore {
 	toggleFavorite: (variantId: string) => void;
 	pushRecent: (variantId: string) => void;
 	registerLocalModel: (file: File) => LocalModelEntry;
+	/** Puts back a model from an opened scene under its own id, so what refers to it still does. */
+	restoreLocalModel: (entry: LocalModelEntry) => void;
 
 	// Actions — UI
 	setLeftMode: (mode: LeftMode) => void;
@@ -793,6 +795,9 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 		}));
 		return entry;
 	},
+
+	restoreLocalModel: (entry) =>
+		set((s) => ({ localModels: { ...s.localModels, [entry.id]: entry } })),
 
 	setLeftMode: (left) =>
 		set((s) => ({

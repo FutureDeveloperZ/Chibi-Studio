@@ -1,8 +1,20 @@
-import { Database, Disc3, Pause, Play } from "lucide-react";
+import {
+	AlertTriangle,
+	CheckCircle2,
+	Database,
+	Disc3,
+	HardDrive,
+	Loader2,
+	Pause,
+	PauseCircle,
+	Play,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { type CacheStats, getCacheStats } from "../services/modelCache";
 import { useAudioStore } from "../store/useAudioStore";
+import { useAutosaveStore } from "../store/useAutosaveStore";
 import { useStudioStore } from "../store/useStudioStore";
+import { formatRelativeTime } from "./AutosaveModal";
 
 function formatBytes(bytes: number): string {
 	if (bytes <= 0) return "0 MB";
@@ -10,7 +22,7 @@ function formatBytes(bytes: number): string {
 	return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-export function FooterBar() {
+export function FooterBar({ onOpenAutosave }: { onOpenAutosave?: () => void }) {
 	const theme = useStudioStore((s) => s.theme);
 	const toggleTheme = useStudioStore((s) => s.toggleTheme);
 	const catalogStatus = useStudioStore((s) => s.catalogStatus);
@@ -21,9 +33,20 @@ export function FooterBar() {
 	const playing = useAudioStore((s) => s.playing);
 	const setPlaying = useAudioStore((s) => s.setPlaying);
 
+	const autosaveStatus = useAutosaveStore((s) => s.status);
+	const autosaveLastSavedAt = useAutosaveStore((s) => s.lastSavedAt);
+	const autosaveLastError = useAutosaveStore((s) => s.lastError);
+	const autosaveEnabled = useAutosaveStore((s) => s.enabled);
+
 	const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
+	const [now, setNow] = useState(() => Date.now());
 
 	const loadedSlotsCount = Object.values(runtime).filter((r) => r.status === "ready").length;
+
+	useEffect(() => {
+		const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+		return () => window.clearInterval(timer);
+	}, []);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -94,6 +117,52 @@ export function FooterBar() {
 						</button>
 					</div>
 				)}
+
+				<button
+					type="button"
+					onClick={onOpenAutosave}
+					className={`inline-flex items-center gap-1.5 rounded-[4px] border px-2 py-0.5 text-[10.5px] transition ${
+						autosaveStatus === "error"
+							? "border-[var(--danger)]/50 bg-[var(--danger-soft)] text-[var(--danger)]"
+							: autosaveStatus === "dirty"
+								? "border-[var(--accent)]/50 bg-[var(--panel-subtle)] text-[var(--accent)]"
+								: "border-[var(--line)] bg-[var(--panel-subtle)] text-[var(--muted)] hover:border-[var(--cyan)]/60 hover:text-[var(--text)]"
+					}`}
+					title={
+						autosaveLastError
+							? `Browser Auto-Save error: ${autosaveLastError}`
+							: autosaveLastSavedAt
+								? `Browser Auto-Save · Last saved ${new Date(autosaveLastSavedAt).toLocaleString()} — click for history`
+								: "Browser Auto-Save & Recovery History"
+					}
+				>
+					{autosaveStatus === "saving" ? (
+						<Loader2 size={11} className="animate-spin text-[var(--cyan)] shrink-0" />
+					) : autosaveStatus === "error" ? (
+						<AlertTriangle size={11} className="text-[var(--danger)] shrink-0" />
+					) : !autosaveEnabled || autosaveStatus === "paused" ? (
+						<PauseCircle size={11} className="text-[var(--muted)] shrink-0" />
+					) : autosaveStatus === "dirty" ? (
+						<span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)] shrink-0" />
+					) : autosaveLastSavedAt ? (
+						<CheckCircle2 size={11} className="text-[var(--ok)] shrink-0" />
+					) : (
+						<HardDrive size={11} className="text-[var(--cyan)] shrink-0" />
+					)}
+					<span className="enikk-mono font-semibold">
+						{autosaveStatus === "saving"
+							? "Saving…"
+							: autosaveStatus === "error"
+								? "Save error"
+								: !autosaveEnabled || autosaveStatus === "paused"
+									? "Auto-save off"
+									: autosaveStatus === "dirty"
+										? "Unsaved edits"
+										: autosaveLastSavedAt
+											? `Saved ${formatRelativeTime(autosaveLastSavedAt, now)}`
+											: "Auto-save on"}
+					</span>
+				</button>
 
 				<div
 					className="hidden items-center gap-1 text-[10.5px] sm:inline-flex"

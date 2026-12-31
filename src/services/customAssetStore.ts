@@ -28,6 +28,10 @@ export interface StoredMediaRecord {
 	blob: Blob;
 }
 
+/** Files the browser wouldn't store (private window, no space left). They last until the page closes. */
+const heldDances = new Map<string, StoredDanceRecord>();
+const heldStages = new Map<string, StoredStageRecord>();
+
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 
 function openDb(): Promise<IDBDatabase | null> {
@@ -89,13 +93,27 @@ export async function sha12Hex(buf: ArrayBuffer): Promise<string> {
 
 export async function saveUserDance(record: StoredDanceRecord): Promise<void> {
 	const db = await openDb();
-	if (!db) return;
+	if (!db) {
+		heldDances.set(record.meta.id, record);
+		return;
+	}
 	await new Promise<void>((resolve, reject) => {
 		const tx = db.transaction(STORE_DANCES, "readwrite");
 		tx.objectStore(STORE_DANCES).put(record);
 		tx.oncomplete = () => resolve();
 		tx.onerror = () => reject(tx.error ?? new Error("Failed saving dance"));
+		tx.onabort = () => reject(tx.error ?? new Error("Failed saving dance"));
 	});
+}
+
+/** Like `saveUserDance`, but the dance stays usable either way. Resolves whether it will outlast the page. */
+export async function keepUserDance(record: StoredDanceRecord): Promise<boolean> {
+	try {
+		await saveUserDance(record);
+	} catch {
+		heldDances.set(record.meta.id, record);
+	}
+	return !heldDances.has(record.meta.id);
 }
 
 export async function listUserDances(): Promise<CustomDanceEntry[]> {
@@ -117,6 +135,8 @@ export async function listUserDances(): Promise<CustomDanceEntry[]> {
 }
 
 export async function getUserDanceRecord(id: string): Promise<StoredDanceRecord | null> {
+	const held = heldDances.get(id);
+	if (held) return held;
 	const db = await openDb();
 	if (!db) return null;
 	return new Promise((resolve) => {
@@ -128,6 +148,7 @@ export async function getUserDanceRecord(id: string): Promise<StoredDanceRecord 
 }
 
 export async function deleteUserDanceRecord(id: string): Promise<void> {
+	heldDances.delete(id);
 	const db = await openDb();
 	if (!db) return;
 	await new Promise<void>((resolve) => {
@@ -140,13 +161,27 @@ export async function deleteUserDanceRecord(id: string): Promise<void> {
 
 export async function saveUserStage(record: StoredStageRecord): Promise<void> {
 	const db = await openDb();
-	if (!db) return;
+	if (!db) {
+		heldStages.set(record.meta.id, record);
+		return;
+	}
 	await new Promise<void>((resolve, reject) => {
 		const tx = db.transaction(STORE_STAGES, "readwrite");
 		tx.objectStore(STORE_STAGES).put(record);
 		tx.oncomplete = () => resolve();
 		tx.onerror = () => reject(tx.error ?? new Error("Failed saving 3D stage"));
+		tx.onabort = () => reject(tx.error ?? new Error("Failed saving 3D stage"));
 	});
+}
+
+/** Like `saveUserStage`, but the stage stays usable either way. Resolves whether it will outlast the page. */
+export async function keepUserStage(record: StoredStageRecord): Promise<boolean> {
+	try {
+		await saveUserStage(record);
+	} catch {
+		heldStages.set(record.meta.id, record);
+	}
+	return !heldStages.has(record.meta.id);
 }
 
 export async function listUserStages(): Promise<CustomStage3DEntry[]> {
@@ -168,6 +203,8 @@ export async function listUserStages(): Promise<CustomStage3DEntry[]> {
 }
 
 export async function getUserStageRecord(id: string): Promise<StoredStageRecord | null> {
+	const held = heldStages.get(id);
+	if (held) return held;
 	const db = await openDb();
 	if (!db) return null;
 	return new Promise((resolve) => {
@@ -179,6 +216,7 @@ export async function getUserStageRecord(id: string): Promise<StoredStageRecord 
 }
 
 export async function deleteUserStageRecord(id: string): Promise<void> {
+	heldStages.delete(id);
 	const db = await openDb();
 	if (!db) return;
 	await new Promise<void>((resolve) => {

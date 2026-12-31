@@ -52,6 +52,8 @@ const SHORTCUTS: { keys: string[]; action: string; group: string }[] = [
 	{ keys: ["Shift", "T"], action: "Add text over the picture", group: "Director" },
 	{ keys: ["Shift", "1", "–", "6"], action: "Add a NIKKE, dance, motion clip, prop, stage or music", group: "Director" },
 	{ keys: ["Delete"], action: "Delete the selected clip, keyframe, cut, camera or light", group: "Director" },
+	{ keys: ["Ctrl", "S"], action: "Save full scene & bundled assets as .cstudio", group: "Scene Package" },
+	{ keys: ["Ctrl", "O"], action: "Open & preview a .cstudio scene file", group: "Scene Package" },
 	{ keys: ["/"], action: "Focus character / motion search box", group: "Navigation" },
 	{ keys: ["Esc"], action: "Close open dialog or exit active gizmo / fly / walk mode", group: "Navigation" },
 	{ keys: ["Left Drag"], action: "Orbit camera freely (full vertical 0°–180° range)", group: "Mouse / Viewport" },

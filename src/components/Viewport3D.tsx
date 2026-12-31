@@ -13,7 +13,9 @@ import { getBuiltInDanceMeta, isCustomDanceId } from "../engine/BuiltInDances";
 import { importDanceFile } from "../engine/DanceRetargeter";
 import { SceneManager } from "../engine/SceneManager";
 import { importStage3DFile } from "../engine/StageManager";
+import { isCstudioFileName } from "../services/cstudioArchive";
 import { addClips } from "../services/directorActions";
+import { useScenePackageStore } from "../store/useScenePackageStore";
 import { useStudioStore } from "../store/useStudioStore";
 import type { PoseExportJson, SceneExportJson } from "../types/studio";
 import { CropOverlay } from "./CropOverlay";
@@ -159,6 +161,11 @@ export function Viewport3D() {
 		const targetFile = files[0];
 		const lowerName = targetFile.name.toLowerCase();
 
+		if (isCstudioFileName(lowerName)) {
+			useScenePackageStore.getState().openWithFile(targetFile);
+			return;
+		}
+
 		if (
 			lowerName.endsWith(".vmd") ||
 			lowerName.endsWith(".bvh") ||
@@ -265,7 +272,10 @@ export function Viewport3D() {
 			return;
 		}
 
-		pushNotice("error", "Drop a .vmd/.fbx/.bvh dance, .glb/.obj/.chibistage 3D stage, model, or Enikk .json");
+		pushNotice(
+			"error",
+			"Drop a .cstudio scene, .vmd/.fbx/.bvh dance, .glb/.obj/.chibistage 3D stage, model, or .json",
+		);
 	};
 
 	const activeSlot = slots.find((s) => s.id === activeId) ?? slots[0];

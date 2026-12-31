@@ -130,6 +130,12 @@ class MediaPlayback {
 		return { mediaId, asset, kept };
 	}
 
+	/** Makes a file from an opened scene usable under the id the scene knows it by. */
+	async hydrate(mediaId: string, blob: Blob, name: string): Promise<void> {
+		if (typeof this.assets.get(mediaId) === "object") return; // ids are never reused for another file
+		this.assets.set(mediaId, await readAsset(blob, name));
+	}
+
 	asset(mediaId: string): MediaAsset | null {
 		const known = this.assets.get(mediaId);
 		if (known === undefined) void this.load(mediaId);
@@ -143,12 +149,16 @@ class MediaPlayback {
 
 	private async load(mediaId: string): Promise<void> {
 		this.assets.set(mediaId, "loading");
+		let found: MediaAsset | "missing" = "missing";
 		try {
 			const record = await getMedia(mediaId);
-			this.assets.set(mediaId, record ? await readAsset(record.blob, record.name) : "missing");
+			if (record) found = await readAsset(record.blob, record.name);
 		} catch {
-			this.assets.set(mediaId, "missing");
+			// stays missing
 		}
+		// An opened scene may have brought the file along in the meantime.
+		if (this.assets.get(mediaId) === "loading") this.assets.set(mediaId, found);
+		else if (found !== "missing") URL.revokeObjectURL(found.url);
 	}
 
 	/** Waits for every file `items` use, so an export doesn't start without one. */

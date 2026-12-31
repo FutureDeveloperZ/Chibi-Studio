@@ -397,6 +397,8 @@ export class SceneManager {
 			getCameraSnapshot: () => this.snapshotPose(),
 			getTrackPoint: (target) => this.trackPoint(target),
 			fitCast: (from) => this.fitCast(from),
+			restoreCamera: (pose) => this.restoreCamera(pose),
+			reloadAssets: () => this.reloadAssets(),
 		};
 		useStudioStore.getState().setSceneBridge(bridge);
 
@@ -1089,6 +1091,27 @@ export class SceneManager {
 			fov: Math.round(this.viewFov ?? this.camera.fov),
 			roll: this.viewRoll,
 		};
+	}
+
+	private restoreCamera(pose: CameraPose): void {
+		// Counts as a framing the user chose, so slot 1 arriving doesn't reframe the shot.
+		const { camera } = useStudioStore.getState();
+		this.lastCameraRevision = camera.revision + 1;
+		useStudioStore.setState({ camera: { ...camera, revision: this.lastCameraRevision } });
+		this.controls.resetPitch();
+		this.camera.position.set(...pose.position);
+		this.controls.target.set(...pose.target);
+		this.controls.update();
+		this.cameraRig.captureBase(this.camera, this.controls);
+	}
+
+	/** A new scene can reuse ids whose files failed before or have since arrived, so nothing carries over. */
+	private reloadAssets(): void {
+		for (const managed of this.managedSlots.values()) managed.actorKey = "";
+		this.propManager.syncMountedProps([], this.managedSlots, {}, "", {});
+		this.lastStage3dId = ""; // matches no stage, nor the lack of one
+		this.lastDurationKey = "";
+		this.aimPending = false; // the angle belonged to a camera of the old scene
 	}
 
 	private syncEnvironment(stage: StageSettings, theme: SiteTheme): void {

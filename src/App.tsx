@@ -1,11 +1,14 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { AutosaveModal } from "./components/AutosaveModal";
 import { DirectorTimeline } from "./components/DirectorTimeline";
 import { ExportModal } from "./components/ExportModal";
 import { FooterBar } from "./components/FooterBar";
 import { GuideModal } from "./components/GuideModal";
 import { LeftDrawer } from "./components/LeftDrawer";
 import { MusicPanel } from "./components/MusicPanel";
+import { RecoveryBanner } from "./components/RecoveryBanner";
 import { RightInspector } from "./components/RightInspector";
+import { ScenePackageModal } from "./components/ScenePackageModal";
 import { TimelineDock } from "./components/TimelineDock";
 import { TopBar } from "./components/TopBar";
 import { Viewport3D } from "./components/Viewport3D";
@@ -20,6 +23,8 @@ import { detectTrackBpm } from "./services/beatSync";
 import { fetchNkasCatalog } from "./services/nkasCatalog";
 import { applyUrlStateToStore } from "./services/urlState";
 import { jukeboxStreamUrl, useAudioStore } from "./store/useAudioStore";
+import { initAutosave } from "./store/useAutosaveStore";
+import { useScenePackageStore } from "./store/useScenePackageStore";
 import { useStudioStore } from "./store/useStudioStore";
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -76,15 +81,17 @@ export function App() {
 
 	const audioRef = useRef<HTMLAudioElement | null>(null);
 	const loadedBgmRef = useRef<string | null>(null);
+	const [autosaveOpen, setAutosaveOpen] = useState(false);
 
 	// Sync Enikk theme attribute on documentElement
 	useEffect(() => {
 		document.documentElement.dataset.theme = theme;
 	}, [theme]);
 
-	// Mount bootstrap: URL state restoration + NKAS catalog fetch
+	// Mount bootstrap: URL state restoration + browser autosave + NKAS catalog fetch
 	useEffect(() => {
 		applyUrlStateToStore();
+		const stopAutosave = initAutosave();
 
 		let cancelled = false;
 		const store = useStudioStore.getState();
@@ -108,6 +115,7 @@ export function App() {
 
 		return () => {
 			cancelled = true;
+			stopAutosave();
 		};
 	}, []);
 
@@ -139,6 +147,20 @@ export function App() {
 			// Ignore stage shortcuts when focus is inside an open modal dialog
 			if (e.target instanceof HTMLElement && e.target.closest("dialog")) {
 				return;
+			}
+
+			if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+				const k = e.key.toLowerCase();
+				if (k === "s") {
+					e.preventDefault();
+					useScenePackageStore.getState().openModal("save");
+					return;
+				}
+				if (k === "o") {
+					e.preventDefault();
+					useScenePackageStore.getState().openModal("open");
+					return;
+				}
 			}
 
 			if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -400,9 +422,12 @@ export function App() {
 
 				{directorOpen && <DirectorTimeline />}
 
-				<FooterBar />
+				<FooterBar onOpenAutosave={() => setAutosaveOpen(true)} />
 
+				<RecoveryBanner onOpenHistory={() => setAutosaveOpen(true)} />
+				<AutosaveModal open={autosaveOpen} onClose={() => setAutosaveOpen(false)} />
 				<ExportModal />
+				<ScenePackageModal />
 				<MusicPanel />
 				<GuideModal />
 			</div>

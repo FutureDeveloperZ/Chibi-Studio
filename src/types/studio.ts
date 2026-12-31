@@ -795,4 +795,8 @@ export interface CaptureFrameCallbacks {
 	getTrackPoint?: (target: CameraTrackTarget) => Vec3 | null;
 	/** The same angle, moved so the whole cast fits in the export frame. */
 	fitCast?: (from: CameraPose) => CameraPose;
+	/** Moves the free viewport camera, and keeps the first-load framing from moving it again. */
+	restoreCamera?: (pose: CameraPose) => void;
+	/** Loads every character, prop and stage afresh, for after a whole scene has been replaced. */
+	reloadAssets?: () => void;
 }

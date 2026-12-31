@@ -12,6 +12,7 @@ import {
 	Layers,
 	Link2,
 	Move,
+	Package,
 	Rotate3d,
 	RotateCcw,
 	Maximize2,
@@ -34,6 +35,7 @@ import {
 	createDefaultRuntime,
 	useStudioStore,
 } from "../store/useStudioStore";
+import { useScenePackageStore } from "../store/useScenePackageStore";
 import type {
 	BodyRegion,
 	GizmoMode,
@@ -1211,19 +1213,40 @@ export function AdjustInspector() {
 						<div className="grid grid-cols-2 gap-1.5">
 							<button
 								type="button"
-								onClick={handleSaveScene}
+								onClick={() => useScenePackageStore.getState().openModal("save")}
+								className="enikk-btn enikk-btn-sm enikk-btn-cyan"
+							>
+								<Package className="w-3.5 h-3.5" />
+								Save .cstudio
+							</button>
+							<button
+								type="button"
+								onClick={() => useScenePackageStore.getState().openModal("open")}
 								className="enikk-btn enikk-btn-sm"
 							>
-								<Download className="w-3.5 h-3.5" />
-								Save Scene JSON
+								<Upload className="w-3.5 h-3.5" />
+								Open .cstudio
+							</button>
+						</div>
+
+						<div className="grid grid-cols-2 gap-1.5">
+							<button
+								type="button"
+								onClick={handleSaveScene}
+								className="enikk-btn enikk-btn-sm !text-[11px] opacity-80 hover:opacity-100"
+								title="Export lightweight JSON state only (no embedded assets)"
+							>
+								<Download className="w-3 h-3" />
+								Scene JSON
 							</button>
 							<button
 								type="button"
 								onClick={() => sceneFileRef.current?.click()}
-								className="enikk-btn enikk-btn-sm"
+								className="enikk-btn enikk-btn-sm !text-[11px] opacity-80 hover:opacity-100"
+								title="Load a legacy .json scene file"
 							>
-								<Upload className="w-3.5 h-3.5" />
-								Load Scene JSON
+								<Upload className="w-3 h-3" />
+								Load JSON
 							</button>
 							<input
 								ref={sceneFileRef}

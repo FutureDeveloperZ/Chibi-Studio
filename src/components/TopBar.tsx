@@ -7,6 +7,7 @@ import {
 	Moon,
 	Music,
 	Music2,
+	Package,
 	PanelLeft,
 	PanelRight,
 	Play,
@@ -20,6 +21,7 @@ import {
 import { fetchNkasCatalog } from "../services/nkasCatalog";
 import { useAudioStore } from "../store/useAudioStore";
 import { useExportStore } from "../store/useExportStore";
+import { useScenePackageStore } from "../store/useScenePackageStore";
 import { useStudioStore } from "../store/useStudioStore";
 import type { LeftMode } from "../types/studio";
 
@@ -55,6 +57,7 @@ export function TopBar() {
 	const addSlot = useStudioStore((s) => s.addSlot);
 	const removeSlot = useStudioStore((s) => s.removeSlot);
 	const setExportSetupOpen = useExportStore((s) => s.setSetupOpen);
+	const openScenePackage = useScenePackageStore((s) => s.openModal);
 
 	const bgmPlaying = useAudioStore((s) => s.playing);
 	const activeTrack = useAudioStore((s) => s.activeTrack);
@@ -319,6 +322,17 @@ export function TopBar() {
 				</button>
 
 				<span className="hc-sep" aria-hidden="true" />
+
+				<button
+					type="button"
+					onClick={() => openScenePackage("save")}
+					aria-haspopup="dialog"
+					className="enikk-btn enikk-btn-sm"
+					title="Save or open .cstudio scene package (Ctrl+S / Ctrl+O)"
+				>
+					<Package size={14} className="text-[var(--cyan)]" />
+					<span className="hidden sm:inline">Scene</span>
+				</button>
 
 				<button
 					type="button"
