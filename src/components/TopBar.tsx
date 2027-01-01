@@ -13,6 +13,7 @@ import {
 	Play,
 	Plus,
 	RefreshCw,
+	Sparkles,
 	Sun,
 	Users,
 	UserSquare2,
@@ -21,6 +22,7 @@ import {
 import { fetchNkasCatalog } from "../services/nkasCatalog";
 import { useAudioStore } from "../store/useAudioStore";
 import { useExportStore } from "../store/useExportStore";
+import { useMotionStudioStore } from "../store/useMotionStudioStore";
 import { useScenePackageStore } from "../store/useScenePackageStore";
 import { useStudioStore } from "../store/useStudioStore";
 import type { LeftMode } from "../types/studio";
@@ -58,6 +60,9 @@ export function TopBar() {
 	const removeSlot = useStudioStore((s) => s.removeSlot);
 	const setExportSetupOpen = useExportStore((s) => s.setSetupOpen);
 	const openScenePackage = useScenePackageStore((s) => s.openModal);
+	const motionOpen = useMotionStudioStore((s) => s.open);
+	const openMotionStudio = useMotionStudioStore((s) => s.openStudio);
+	const closeMotionStudio = useMotionStudioStore((s) => s.closeStudio);
 
 	const bgmPlaying = useAudioStore((s) => s.playing);
 	const activeTrack = useAudioStore((s) => s.activeTrack);
@@ -322,6 +327,19 @@ export function TopBar() {
 				</button>
 
 				<span className="hc-sep" aria-hidden="true" />
+
+				<button
+					type="button"
+					onClick={() => (motionOpen ? closeMotionStudio() : openMotionStudio())}
+					aria-pressed={motionOpen}
+					className={`enikk-btn enikk-btn-sm ${
+						motionOpen ? "!border-[var(--accent)] !bg-[var(--accent)] !text-[var(--accent-ink)]" : ""
+					}`}
+					title="Open built-in Motion Studio keyframe animation editor"
+				>
+					<Sparkles size={14} className={motionOpen ? "" : "text-[var(--accent)]"} />
+					<span className="hidden sm:inline">Animate</span>
+				</button>
 
 				<button
 					type="button"

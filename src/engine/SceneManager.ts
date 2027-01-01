@@ -66,6 +66,7 @@ import {
 	updateShadingUniforms,
 } from "./ShadingPipeline";
 import { SkeletonOverlay } from "./SkeletonOverlay";
+import { MotionStudioController } from "./motionStudio/MotionStudioController";
 import { SpringBoneSolver } from "./SpringBoneSolver";
 import { StageFxManager } from "./StageFxManager";
 import { StageManager } from "./StageManager";
@@ -79,6 +80,7 @@ type SlotMotion = { kind: "pack"; pack: LoadedSdpPack } | { kind: "dance"; clip:
 /** Loaded motions a character may hold on to before the ones their track doesn't use are let go. */
 const MAX_SPARE_MOTIONS = 8;
 const OWN_MOTION = "__SAME__";
+const NO_BONES: ReadonlySet<string> = new Set();
 
 interface ManagedSlot extends SlotMountHost {
 	id: number;
@@ -173,6 +175,7 @@ export class SceneManager {
 	private readonly stageFx: StageFxManager;
 	private readonly cameraRig: CameraRig;
 	private readonly pathDraw: PathDrawController;
+	private readonly motionStudio: MotionStudioController;
 	private readonly sceneItems = new SceneItems();
 	private readonly cameraBodies = new CameraBodies();
 
@@ -368,6 +371,15 @@ export class SceneManager {
 
 		this.propManager = new PropManager(this.scene);
 
+		this.motionStudio = new MotionStudioController({
+			canvas,
+			camera: this.camera,
+			scene: this.scene,
+			setOrbitEnabled: (enabled) => {
+				this.controls.enabled = enabled && !this.gizmoDragging && !this.pickupDrag.isDragging;
+			},
+		});
+
 		// Hydrate locally persisted user dances & 3D stages from IndexedDB
 		void Promise.all([listUserDances(), listUserStages()]).then(([dances, stages]) => {
 			if (this.disposed) return;
@@ -415,7 +427,9 @@ export class SceneManager {
 			"pointerdown",
 			(e: PointerEvent) => {
 				if (e.button === 0) {
-					const onGizmo = Boolean(this.transformControls.object && this.transformControls.axis);
+					const onGizmo =
+						Boolean(this.transformControls.object && this.transformControls.axis) ||
+						this.motionStudio.isPointerOnGizmo;
 					this.pointerDownPos = onGizmo ? null : { x: e.clientX, y: e.clientY };
 				}
 			},
@@ -436,14 +450,18 @@ export class SceneManager {
 				if (state.ui.walkDrawMode || state.ui.pickupMode) return;
 				const rect = canvas.getBoundingClientRect();
 				if (rect.width <= 0 || rect.height <= 0) return;
+				const managed = this.managedSlots.get(state.activeId);
+				const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+				const ndcY = 1 - ((e.clientY - rect.top) / rect.height) * 2;
+				if (this.motionStudio.open && managed?.instance) {
+					const skeleton = state.ui.skeleton ? this.skeletonOverlay : null;
+					if (this.motionStudio.handleClick(ndcX, ndcY, managed.instance, skeleton)) return;
+				}
 				if (state.tetherCameraId || !state.ui.skeleton) {
 					this.clickScene(this.pick(e, rect));
 					return;
 				}
-				const managed = this.managedSlots.get(state.activeId);
 				if (!managed?.instance) return;
-				const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-				const ndcY = 1 - ((e.clientY - rect.top) / rect.height) * 2;
 				const picked = this.skeletonOverlay.pickBone(
 					ndcX,
 					ndcY,
@@ -737,12 +755,14 @@ export class SceneManager {
 
 		// 6. Step pickup landing physics & evaluate all rigs
 		this.pickupDrag.step(rawDt);
+		this.motionStudio.advance(rawDt);
 		this.evaluateAllSlots(timeSec, rawDt, wrappedOrSeeked, false);
 
 		// 7. Sync gizmo & skeleton overlay
 		const latest = useStudioStore.getState();
 		this.syncGizmo(latest);
 		this.syncSkeletonOverlay(latest);
+		this.motionStudio.syncOverlays(this.managedSlots.get(latest.activeId)?.instance ?? null);
 
 		// 8. Camera preset changes & CameraRig motion / tracking / shake + Free-Fly
 		const latestAfter = useStudioStore.getState();
@@ -1834,13 +1854,17 @@ export class SceneManager {
 				if (!wholeTimeline) slotTime = loops ? slotTime % loopSec : Math.min(slotTime, loopSec - 1e-3);
 			}
 
+			// Motion Studio takes over the active character's pose while it's open
+			const studioMode =
+				!isCapture && slot.id === state.activeId ? this.motionStudio.baseMode : null;
+
 			// Reset spring physics cleanly whenever clip/motion/facing/mirror changes
 			const clipOverride = useAutoGait ? walkSample.recommendedClip : undefined;
-			const clipKey = `${motionId}|${clipOverride ?? playing.clip}|${playing.clipChain.join(",")}|${slot.rig.alignFront}|${slot.rig.mirror ? 1 : 0}|${slot.rig.danceRigTarget ?? "body"}`;
+			const clipKey = `${motionId}|${clipOverride ?? playing.clip}|${playing.clipChain.join(",")}|${slot.rig.alignFront}|${slot.rig.mirror ? 1 : 0}|${slot.rig.danceRigTarget ?? "body"}|${studioMode ?? ""}`;
 			const clipChanged = managed.lastClipKey !== clipKey;
 			managed.lastClipKey = clipKey;
 
-			const isCross = motionId !== slot.actor || Boolean(activeDance);
+			const isCross = motionId !== slot.actor || Boolean(activeDance) || studioMode !== null;
 			const evalDt = clipChanged || warmupPhysics ? 0 : dtSec;
 			const lookAtWorld = this.resolveLookAtWorld(slot);
 
@@ -1852,10 +1876,18 @@ export class SceneManager {
 				footIk: slot.walkPath.footIk && (walkSample.active || has3DStage),
 			});
 
+			if (studioMode) {
+				this.motionStudio.applyPose(managed.instance);
+				// Nothing holds the weapon in a pose built from rest, so put it away as dances do
+				if (studioMode === "rest") managed.animator.applyVisibility(slot, null, true, true);
+			}
+
 			// Secondary hair/skirt/cloth spring physics + cross-retarget anatomical clearance
 			if (managed.spring) {
 				managed.spring.updateSettings(slot.rig.spring);
-				managed.spring.setAnimatedPaths(managed.animator.getActivelyAnimatedBones());
+				managed.spring.setAnimatedPaths(
+					studioMode === "rest" ? NO_BONES : managed.animator.getActivelyAnimatedBones(),
+				);
 				this.tmpMutedSet.clear();
 				for (const path in slot.rig.overrides) {
 					if (slot.rig.overrides[path]?.muted) this.tmpMutedSet.add(path);
@@ -1935,7 +1967,7 @@ export class SceneManager {
 
 	private syncGizmo(state: ReturnType<typeof useStudioStore.getState>): void {
 		const mode = state.ui.gizmo;
-		if (mode === "off" || this.capturing) {
+		if (mode === "off" || this.capturing || this.motionStudio.open) {
 			if (this.transformControls.object) {
 				this.transformControls.detach();
 			}
@@ -2061,9 +2093,13 @@ export class SceneManager {
 
 		const activeSlot = state.slots.find((s) => s.id === state.activeId);
 		const managed = activeSlot ? this.managedSlots.get(activeSlot.id) : undefined;
+		const studioBone =
+			this.motionStudio.open && managed?.instance
+				? this.motionStudio.selectedBonePath(managed.instance)
+				: null;
 		this.skeletonOverlay.update(
 			managed?.instance ?? null,
-			activeSlot?.rig.selectedBone ?? null,
+			studioBone ?? activeSlot?.rig.selectedBone ?? null,
 		);
 	}
 
@@ -2258,6 +2294,7 @@ export class SceneManager {
 		this.skeletonOverlay.setVisible(false);
 		this.transformHelper.visible = false;
 		this.cameraBodies.group.visible = false;
+		this.motionStudio.hideOverlays();
 		this.pathDraw.syncOverlay(undefined, false, true);
 
 		if (transparent) {
@@ -2412,6 +2449,7 @@ export class SceneManager {
 		this.stageManager.dispose(this.scene);
 		this.propManager.dispose();
 		this.skeletonOverlay.dispose();
+		this.motionStudio.dispose();
 		this.floorGrid.dispose();
 		this.transformControls.dispose();
 		this.controls.dispose();

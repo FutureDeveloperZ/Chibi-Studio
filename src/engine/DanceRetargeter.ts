@@ -44,7 +44,7 @@ export const CANON_ROLES = [
 
 export type CanonRole = (typeof CANON_ROLES)[number];
 
-const ROLE_TO_BIPED_CANON: Record<CanonRole, string> = {
+export const ROLE_TO_BIPED_CANON: Record<CanonRole, string> = {
 	hips: "bip001 pelvis",
 	spine: "bip001 spine",
 	spine1: "bip001 spine1",
@@ -835,7 +835,7 @@ function estimateBpmFromHipY(
 
 // ── Canonical 2-Axis Frame Retargeting onto NIKKE Bip001 ──────────────────────
 
-function buildCanonicalBasis(
+export function buildCanonicalBasis(
 	hipsPos: THREE.Vector3,
 	headPos: THREE.Vector3,
 	lThighPos: THREE.Vector3,

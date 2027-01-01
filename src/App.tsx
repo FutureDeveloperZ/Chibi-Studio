@@ -5,6 +5,10 @@ import { ExportModal } from "./components/ExportModal";
 import { FooterBar } from "./components/FooterBar";
 import { GuideModal } from "./components/GuideModal";
 import { LeftDrawer } from "./components/LeftDrawer";
+import { MotionDopeSheet } from "./components/motion/MotionDopeSheet";
+import { MotionTopBar } from "./components/motion/MotionTopBar";
+import { PoseInspector } from "./components/motion/PoseInspector";
+import { ReferenceVideoOverlay } from "./components/motion/ReferenceVideoOverlay";
 import { MusicPanel } from "./components/MusicPanel";
 import { RecoveryBanner } from "./components/RecoveryBanner";
 import { RightInspector } from "./components/RightInspector";
@@ -24,6 +28,7 @@ import { fetchNkasCatalog } from "./services/nkasCatalog";
 import { applyUrlStateToStore } from "./services/urlState";
 import { jukeboxStreamUrl, useAudioStore } from "./store/useAudioStore";
 import { initAutosave } from "./store/useAutosaveStore";
+import { useMotionStudioStore } from "./store/useMotionStudioStore";
 import { useScenePackageStore } from "./store/useScenePackageStore";
 import { useStudioStore } from "./store/useStudioStore";
 
@@ -54,6 +59,7 @@ export function App() {
 	const theme = useStudioStore((s) => s.theme);
 	const ui = useStudioStore((s) => s.ui);
 	const directorOpen = useStudioStore((s) => s.director.drawerOpen);
+	const motionOpen = useMotionStudioStore((s) => s.open);
 	const stageBackground = useStudioStore((s) => s.stage.background);
 	const beatSyncEnabled = useStudioStore((s) => s.beatSync.enabled);
 	const beatSyncTrackKey = useStudioStore((s) => s.beatSync.activeTrackKey);
@@ -151,6 +157,19 @@ export function App() {
 
 			if ((e.ctrlKey || e.metaKey) && !e.altKey) {
 				const k = e.key.toLowerCase();
+				const motion = useMotionStudioStore.getState();
+				if (motion.open) {
+					if (k === "z" && !e.shiftKey) {
+						e.preventDefault();
+						motion.undo();
+						return;
+					}
+					if (k === "y" || (k === "z" && e.shiftKey)) {
+						e.preventDefault();
+						motion.redo();
+						return;
+					}
+				}
 				if (k === "s") {
 					e.preventDefault();
 					useScenePackageStore.getState().openModal("save");
@@ -167,6 +186,41 @@ export function App() {
 
 			// Yield keys consumed by Free-Fly Camera (either Fly Cam mode or RMB+WASD)
 			if (e.defaultPrevented) return;
+
+			const motion = useMotionStudioStore.getState();
+			if (motion.open) {
+				const mk = e.key.toLowerCase();
+				if (e.code === "Space") {
+					e.preventDefault();
+					motion.togglePlaying();
+					return;
+				}
+				if (mk === "k") {
+					e.preventDefault();
+					motion.keyCurrentPose();
+					return;
+				}
+				if (mk === "m") {
+					e.preventDefault();
+					motion.mirrorCurrentPose();
+					return;
+				}
+				if (e.key === "ArrowLeft") {
+					e.preventDefault();
+					motion.stepFrame(-1);
+					return;
+				}
+				if (e.key === "ArrowRight") {
+					e.preventDefault();
+					motion.stepFrame(1);
+					return;
+				}
+				if ((e.key === "Delete" || e.key === "Backspace") && motion.selectedKeyframeIds.length > 0) {
+					e.preventDefault();
+					motion.deleteKeyframes(motion.selectedKeyframeIds);
+					return;
+				}
+			}
 
 			const lower = e.key.toLowerCase();
 			if (lower === "v") {
@@ -404,9 +458,10 @@ export function App() {
 
 			<div className="studio-shell">
 				<TopBar />
+				{motionOpen && <MotionTopBar />}
 
 				<main className="studio-workspace">
-					{!ui.widen && <LeftDrawer />}
+					{!ui.widen && !motionOpen && <LeftDrawer />}
 
 					<div
 						className={`studio-stage-col ${
@@ -414,13 +469,14 @@ export function App() {
 						}`}
 					>
 						<Viewport3D />
-						{!directorOpen && <TimelineDock />}
+						{motionOpen && <ReferenceVideoOverlay />}
+						{motionOpen ? <MotionDopeSheet /> : !directorOpen && <TimelineDock />}
 					</div>
 
-					{!ui.widen && ui.rightOpen && <RightInspector />}
+					{motionOpen ? <PoseInspector /> : !ui.widen && ui.rightOpen && <RightInspector />}
 				</main>
 
-				{directorOpen && <DirectorTimeline />}
+				{!motionOpen && directorOpen && <DirectorTimeline />}
 
 				<FooterBar onOpenAutosave={() => setAutosaveOpen(true)} />
 
