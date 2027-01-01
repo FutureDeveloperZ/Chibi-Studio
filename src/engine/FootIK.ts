@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { ParsedChibiInstance } from "../types/sdp";
-import { canonicalBoneKey } from "./canonicalBones";
+import { findCanonicalBone } from "./canonicalBones";
 
 const _pA = new THREE.Vector3();
 const _pB = new THREE.Vector3();
@@ -148,21 +148,12 @@ export function groundSlotFeet(
 	instance.scene.getWorldQuaternion(_qWorld);
 	_kneePole.set(0, 0, 1).applyQuaternion(_qWorld).normalize();
 
-	const canonToNode = new Map<string, THREE.Object3D>();
-	for (const p of instance.bonePaths) {
-		const c = canonicalBoneKey(p);
-		if (c && !canonToNode.has(c)) {
-			const node = instance.boneMap[p];
-			if (node) canonToNode.set(c, node);
-		}
-	}
-
 	const footClearance = Math.max(0.04, (instance.hipsRestHeight || 0.76) * 0.085);
 
 	for (const side of ["l", "r"] as const) {
-		const thigh = canonToNode.get(`bip001 ${side} thigh`);
-		const calf = canonToNode.get(`bip001 ${side} calf`);
-		const foot = canonToNode.get(`bip001 ${side} foot`);
+		const thigh = findCanonicalBone(instance, `bip001 ${side} thigh`);
+		const calf = findCanonicalBone(instance, `bip001 ${side} calf`);
+		const foot = findCanonicalBone(instance, `bip001 ${side} foot`);
 		if (!thigh || !calf || !foot) continue;
 
 		_footPos.setFromMatrixPosition(foot.matrixWorld);

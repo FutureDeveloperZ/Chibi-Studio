@@ -58,17 +58,16 @@ export function resolveObjectTarget(
 export function useDirectorObjectTarget(): ObjectTarget | null {
 	const director = useStudioStore((s) => s.director);
 	const slots = useStudioStore((s) => s.slots);
-	const timeline = useStudioStore((s) => s.timeline);
+	useStudioStore((s) => s.timeline.duration);
+	useStudioStore((s) => s.timeline.chainSequence);
 	const variantMap = useStudioStore((s) => s.variantMap);
 	const runtime = useStudioStore((s) => s.runtime);
 	const sel = useStudioStore((s) => s.directorSelection);
-	return resolveObjectTarget({ director, slots, timeline, variantMap, runtime }, sel);
+	return resolveObjectTarget({ director, slots, timeline: useStudioStore.getState().timeline, variantMap, runtime }, sel);
 }
 
 export function ObjectInspector() {
 	const director = useStudioStore((s) => s.director);
-	// Read timeline.time so keyframed fields and clip split availability follow the playhead.
-	const time = useStudioStore((s) => s.timeline.time);
 	const setDirectorSelection = useStudioStore((s) => s.setDirectorSelection);
 	const target = useDirectorObjectTarget();
 	if (!target) return null;
@@ -91,10 +90,10 @@ export function ObjectInspector() {
 			)}
 			{target.kind === "cut" && <CutInspector key={target.cut.id} cut={target.cut} cameras={director.cameras} />}
 			{target.kind === "item" && (
-				<ItemInspector key={target.item.id} item={target.item} keyId={target.keyId} time={time} />
+				<ItemInspector key={target.item.id} item={target.item} keyId={target.keyId} />
 			)}
 			{target.kind === "cue" && (
-				<ClipInspector key={target.cue.id} cue={target.cue} resting={target.resting} time={time} />
+				<ClipInspector key={target.cue.id} cue={target.cue} resting={target.resting} />
 			)}
 		</div>
 	);

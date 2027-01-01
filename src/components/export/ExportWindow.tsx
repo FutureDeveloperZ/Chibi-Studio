@@ -1,3 +1,4 @@
+import { readTime, useTimelineClock, useTransport } from "../useTimelineClock";
 import {
 	AlertTriangle,
 	ChevronDown,
@@ -107,7 +108,11 @@ export function ExportWindow() {
 	const exportSubject = useStudioStore((s) => s.exportSubject);
 	const updateExportSettings = useStudioStore((s) => s.updateExportSettings);
 	const viewport = useStudioStore((s) => s.viewport);
-	const timeline = useStudioStore((s) => s.timeline);
+	const timeline = useTransport();
+	const stillTime = useRef<HTMLSpanElement>(null);
+	useTimelineClock((time) => {
+		if (stillTime.current) stillTime.current.textContent = formatLength(time);
+	});
 	const updateTimeline = useStudioStore((s) => s.updateTimeline);
 	const slots = useStudioStore((s) => s.slots);
 	const activeId = useStudioStore((s) => s.activeId);
@@ -159,7 +164,7 @@ export function ExportWindow() {
 				exportSettings,
 				exportSubject,
 				viewport,
-				timeline,
+				timeline: useStudioStore.getState().timeline,
 				slots,
 				activeId,
 				variantMap,
@@ -194,7 +199,7 @@ export function ExportWindow() {
 	);
 
 	const hasSceneAudio = useMemo(
-		() => sceneHasSound({ director, timeline }),
+		() => sceneHasSound({ director, timeline: useStudioStore.getState().timeline }),
 		[director, timeline],
 	);
 	const hasJukeboxAudio = Boolean(activeTrack);
@@ -360,7 +365,7 @@ export function ExportWindow() {
 						<span className="text-[11px] font-semibold text-[var(--muted)]">From</span>
 						<button
 							type="button"
-							onClick={() => clampTrimStart(timeline.time)}
+							onClick={() => clampTrimStart(readTime())}
 							className="text-[11px] font-bold text-[var(--cyan)] hover:underline"
 						>
 							Use playhead
@@ -382,7 +387,7 @@ export function ExportWindow() {
 						<span className="text-[11px] font-semibold text-[var(--muted)]">To</span>
 						<button
 							type="button"
-							onClick={() => clampTrimEnd(timeline.time)}
+							onClick={() => clampTrimEnd(readTime())}
 							className="text-[11px] font-bold text-[var(--cyan)] hover:underline"
 						>
 							Use playhead
@@ -916,7 +921,7 @@ export function ExportWindow() {
 									{sizeCard}
 									{exportSubject === "director" && standardBackgroundCard}
 									<p className="m-0 px-1 text-[11.5px] text-[var(--muted)]">
-										Saves what is on screen right now at {formatLength(timeline.time)}. Move the
+										Saves what is on screen right now at <span ref={stillTime} />. Move the
 										moment slider under the preview to pick another frame.
 									</p>
 								</>

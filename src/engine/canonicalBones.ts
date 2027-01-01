@@ -1,3 +1,5 @@
+import type * as THREE from "three";
+import type { ParsedChibiInstance } from "../types/sdp";
 import type { BodyRegion } from "../types/studio";
 
 const CORE_BIPED_LEAF_RE =
@@ -83,6 +85,30 @@ export function canonicalBoneKey(path: string): string {
 		.split("/")
 		.map((seg) => normalizeBipedTokens(seg))
 		.join("/");
+}
+
+const canonicalNodes = new WeakMap<ParsedChibiInstance, Map<string, THREE.Object3D>>();
+
+/**
+ * Finds the first bone of `instance` with the given canonical key (e.g. `"bip001 head"`).
+ * Keys are resolved once per loaded instance, so this is cheap enough to call every frame,
+ * and a replaced model never sees the old one's bones.
+ */
+export function findCanonicalBone(
+	instance: ParsedChibiInstance,
+	key: string,
+): THREE.Object3D | undefined {
+	let nodes = canonicalNodes.get(instance);
+	if (!nodes) {
+		nodes = new Map();
+		for (const path of instance.bonePaths) {
+			const canon = canonicalBoneKey(path);
+			const node = instance.boneMap[path];
+			if (canon && node && !nodes.has(canon)) nodes.set(canon, node);
+		}
+		canonicalNodes.set(instance, nodes);
+	}
+	return nodes.get(key);
 }
 
 /**
@@ -267,11 +293,7 @@ export function classifyBodyRegion(path: string): BodyRegion | "secondary" {
 	return "torso";
 }
 
-/**
- * Maps any bone — including `"secondary"` bones — to the controlling
- * 7-Region Body Mixer bucket (`head | face | leftArm | rightArm | torso | legs | weapon`).
- */
-export function resolveMixerRegion(path: string): BodyRegion {
+function computeMixerRegion(path: string): BodyRegion {
 	const direct = classifyBodyRegion(path);
 	if (direct !== "secondary") return direct;
 
@@ -286,6 +308,22 @@ export function resolveMixerRegion(path: string): BodyRegion {
 		if (anc === "bip001 pelvis" || /^bip001 spine\d*$/i.test(anc)) return "torso";
 	}
 	return "torso";
+}
+
+const regionCache = new Map<string, BodyRegion>();
+
+/**
+ * Maps any bone — including `"secondary"` bones — to the controlling
+ * 7-Region Body Mixer bucket (`head | face | leftArm | rightArm | torso | legs | weapon`).
+ * Cached by path, since the mixer asks for every bone on every frame.
+ */
+export function resolveMixerRegion(path: string): BodyRegion {
+	let region = regionCache.get(path);
+	if (region === undefined) {
+		region = computeMixerRegion(path);
+		regionCache.set(path, region);
+	}
+	return region;
 }
 
 function swapSegmentLR(segment: string): string {

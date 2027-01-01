@@ -23,10 +23,13 @@ import type {
 	Stage3DSettings,
 	Vec3,
 } from "../types/studio";
+import { FloorIndex } from "./FloorIndex";
 import { lightStageObject, STAGE_LIGHT_GLSL, stageLightUniforms } from "./StageLighting";
 
 const MAX_STAGE_BYTES = 250 * 1024 * 1024;
 const DEG2RAD = Math.PI / 180;
+/** Floors deeper than this below the origin are ignored by `groundAt`. */
+const LOWEST_FLOOR_Y = -5.95;
 
 export interface BuiltInStage3DInfo {
 	id: BuiltInStage3DId;
@@ -84,12 +87,6 @@ export const BUILT_IN_STAGES_3D: BuiltInStage3DInfo[] = [
 
 export function isBuiltInStage3DId(id: string | null | undefined): id is BuiltInStage3DId {
 	return BUILT_IN_STAGES_3D.some((s) => s.id === id);
-}
-
-interface WalkableSurface {
-	mesh: THREE.Mesh;
-	box: THREE.Box3;
-	normalMatrix: THREE.Matrix3;
 }
 
 // Forward baked-light shader for community 3D stages (S16 quantized UVs / 1024,
@@ -770,8 +767,10 @@ export class StageManager {
 	private baseScale = 1;
 	private readonly baseOffset = new THREE.Vector3();
 
-	// Walkable surface cache for fast groundAt(x, z, maxY) raycasting
-	private walkableSurfaces: WalkableSurface[] = [];
+	// Spatial index of walkable floors behind groundAt(x, z, maxY)
+	private readonly floorIndex = new FloorIndex();
+
+	// Floor probing while normalizing an imported stage
 	private readonly raycaster = new THREE.Raycaster();
 	private readonly rayOrigin = new THREE.Vector3();
 	private readonly rayDir = new THREE.Vector3(0, -1, 0);
@@ -1389,7 +1388,7 @@ export class StageManager {
 	applySettings(settings: Stage3DSettings, scene: THREE.Scene): void {
 		if (!this.stageRoot) {
 			scene.fog = null;
-			this.walkableSurfaces = [];
+			this.floorIndex.clear();
 			return;
 		}
 
@@ -1452,65 +1451,16 @@ export class StageManager {
 			}
 		}
 
-		this.rebuildWalkableSurfaces();
-	}
-
-	private rebuildWalkableSurfaces(): void {
-		this.walkableSurfaces = [];
-		if (!this.stageRoot) return;
-		this.group.updateWorldMatrix(true, true);
-
-		this.stageRoot.traverse((obj) => {
-			if (!(obj instanceof THREE.Mesh)) return;
-			if (!obj.visible || obj.userData.isSky || obj.userData.ignoreGround) return;
-			const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-			if (mat) {
-				if (mat.transparent) return;
-				if ((mat as THREE.MeshStandardMaterial).alphaTest > 0.05) return;
-				if (mat.userData.solid === false) return;
-				const uniforms = (mat as THREE.RawShaderMaterial).uniforms;
-				if (uniforms?.skyDistance?.value) return;
-			}
-			const box = new THREE.Box3().setFromObject(obj);
-			if (box.isEmpty()) return;
-			const normalMatrix = new THREE.Matrix3().getNormalMatrix(obj.matrixWorld);
-			this.walkableSurfaces.push({ mesh: obj, box, normalMatrix });
-		});
+		// Director keyframes re-apply settings every frame; this only rebuilds on real changes
+		this.floorIndex.update(this.stageRoot);
 	}
 
 	/**
-	 * Fast downward raycast onto solid 3D stage floors/platforms with ceiling guard (`maxY`)
+	 * Height of the solid 3D stage floor/platform under a point, with ceiling guard (`maxY`)
 	 * so chibis, waypoints, and props walk smoothly up ramps/steps without snapping onto roofs.
 	 */
 	groundAt(x: number, z: number, maxY = 3.5): number {
-		if (!this.stageRoot || this.walkableSurfaces.length === 0) return 0;
-
-		this.rayOrigin.set(x, maxY + 0.05, z);
-		this.raycaster.set(this.rayOrigin, this.rayDir);
-		this.raycaster.far = maxY + 6.0;
-
-		let bestY: number | null = null;
-		for (let i = 0; i < this.walkableSurfaces.length; i++) {
-			const surf = this.walkableSurfaces[i];
-			if (x < surf.box.min.x || x > surf.box.max.x || z < surf.box.min.z || z > surf.box.max.z) {
-				continue;
-			}
-			if (surf.box.min.y > maxY + 0.05) continue;
-
-			const hits = this.raycaster.intersectObject(surf.mesh, false);
-			for (let j = 0; j < hits.length; j++) {
-				const h = hits[j];
-				if (h.point.y > maxY + 0.02 || !h.face) continue;
-				this.tmpNormal.copy(h.face.normal).applyMatrix3(surf.normalMatrix).normalize();
-				if (this.tmpNormal.y <= 0.7) continue; // reject steep walls (>45 deg)
-				if (bestY === null || h.point.y > bestY) {
-					bestY = h.point.y;
-				}
-				break;
-			}
-		}
-
-		return bestY ?? 0;
+		return this.floorIndex.query(x, z, LOWEST_FLOOR_Y, maxY + 0.02) ?? 0;
 	}
 
 	update(timeSec: number, beatPulse: number, camera?: THREE.Camera): void {
@@ -1569,7 +1519,7 @@ export class StageManager {
 			this.skyTexture = null;
 		}
 		this.animatedEmissives = [];
-		this.walkableSurfaces = [];
+		this.floorIndex.clear();
 		this.activePackMeta = null;
 		this.activeLibraryEntry = null;
 		this.usesBakedStageShader = false;

@@ -35,6 +35,8 @@ interface SpringParticle {
 	path: string;
 	node: THREE.Object3D;
 	hub: THREE.Object3D;
+	/** Bones between this one and the nearest simulated bone above it, top-down. Usually empty. */
+	between: THREE.Object3D[];
 	category: ClothCategory;
 	depth: number;
 	attachment: boolean;
@@ -196,6 +198,7 @@ export class SpringBoneSolver {
 	private readonly vProbeTarget = new THREE.Vector3();
 	private readonly vHubPos = new THREE.Vector3();
 	private readonly vHubScale = new THREE.Vector3();
+	private readonly vParentScale = new THREE.Vector3();
 	private readonly vShift = new THREE.Vector3();
 	private readonly vTmp = new THREE.Vector3();
 	private readonly qHubRot = new THREE.Quaternion();
@@ -480,6 +483,7 @@ export class SpringBoneSolver {
 				path,
 				node,
 				hub,
+				between: [],
 				category,
 				depth: chainDepth,
 				attachment: isMultiBranchRoot,
@@ -510,6 +514,28 @@ export class SpringBoneSolver {
 				scale: 1,
 			});
 		}
+
+		const simulated = new Set(this.particles.map((p) => p.node));
+		for (const p of this.particles) {
+			const between: THREE.Object3D[] = [];
+			let cur = p.node.parent;
+			while (cur && !simulated.has(cur)) {
+				between.push(cur);
+				cur = cur.parent;
+			}
+			// With no simulated bone above, nothing up there moves during a solve.
+			if (cur) p.between = between.reverse();
+		}
+	}
+
+	/**
+	 * Refreshes one bone's world matrix without walking up to the scene root.
+	 * `prepare()` brings the whole scene up to date, after which only simulated bones move.
+	 * They are solved parents first, so everything above `p.between` is already current.
+	 */
+	private refreshWorld(p: SpringParticle): void {
+		for (const node of p.between) node.updateWorldMatrix(false, false);
+		p.node.updateWorldMatrix(false, false);
 	}
 
 	private buildLegEnvelopeClearance(): void {
@@ -590,8 +616,9 @@ export class SpringBoneSolver {
 	/**
 	 * Projects skirt & lower-coat panels outside the current cross-sectional leg envelope
 	 * so sharp leg kicks / squats (e.g. 90°–120° thigh bends) never pierce front/side skirts.
+	 * Runs right after a solve, which leaves every panel bone's world matrix current.
 	 */
-	applyLegEnvelopeClearance(): void {
+	private applyLegEnvelopeClearance(): void {
 		this.restoreLegEnvelopeClearance();
 		if (!this.legEnvelope || !this.pelvisNode) return;
 		this.pelvisNode.updateWorldMatrix(true, false);
@@ -612,7 +639,6 @@ export class SpringBoneSolver {
 			const bone = panel.bone;
 			panel.basePos.copy(bone.position);
 			if (!bone.parent) continue;
-			bone.updateWorldMatrix(true, false);
 			this.mTransform.multiplyMatrices(this.mFrame, bone.matrixWorld);
 			this.vShift.set(0, 0, 0);
 
@@ -719,7 +745,6 @@ export class SpringBoneSolver {
 
 		const up = this.colliders.up;
 		for (const p of this.particles) {
-			p.hub.updateWorldMatrix(true, false);
 			if (p.restOutwardLocal && p.outwardWorld) {
 				p.outwardWorld.copy(p.restOutwardLocal).transformDirection(p.hub.matrixWorld).normalize();
 			}
@@ -823,7 +848,7 @@ export class SpringBoneSolver {
 
 	private frameParticle(p: SpringParticle): number {
 		p.node.quaternion.copy(p.baseQuat);
-		p.node.updateWorldMatrix(true, false);
+		this.refreshWorld(p);
 		this.vOrigin.setFromMatrixPosition(p.node.matrixWorld);
 		this.vGoal.copy(p.restTipLocal).applyMatrix4(p.node.matrixWorld);
 		this.vDirBase.subVectors(this.vGoal, this.vOrigin);
@@ -878,7 +903,7 @@ export class SpringBoneSolver {
 		if (p.attachment || worldLen < 1e-6) {
 			p.swingQuat.identity();
 			p.node.quaternion.copy(p.baseQuat);
-			p.node.updateWorldMatrix(true, false);
+			this.refreshWorld(p);
 			this.vNext.copy(this.vGoal);
 			return;
 		}
@@ -945,7 +970,7 @@ export class SpringBoneSolver {
 
 		// Convert world swing into bone-local swing
 		if (p.node.parent) {
-			p.node.parent.getWorldQuaternion(this.qParentWorld);
+			p.node.parent.matrixWorld.decompose(this.vTmp, this.qParentWorld, this.vParentScale);
 			this.qParentInv.copy(this.qParentWorld).invert();
 			this.qLocalSwing
 				.copy(this.qParentInv)
@@ -968,7 +993,7 @@ export class SpringBoneSolver {
 
 		// Apply immediately so child bones and skin probes see the solved transform
 		p.node.quaternion.copy(p.swingQuat).multiply(p.baseQuat).normalize();
-		p.node.updateWorldMatrix(true, false);
+		this.refreshWorld(p);
 	}
 
 	private clearPanelProbes(p: SpringParticle, worldLen: number, slewDt: number): void {
@@ -1020,7 +1045,7 @@ export class SpringBoneSolver {
 			if (this.excludedPaths.has(p.path) || this.animatedPaths.has(p.path)) {
 				p.swingQuat.identity();
 				p.node.quaternion.copy(p.baseQuat);
-				p.node.updateWorldMatrix(true, false);
+				this.refreshWorld(p);
 				p.currentTip.copy(p.restTipLocal).applyMatrix4(p.node.matrixWorld);
 				p.previousTip.copy(p.currentTip);
 				p.hub.matrixWorld.decompose(p.prevHubPos, p.prevHubQuat, this.vHubScale);
@@ -1110,7 +1135,7 @@ export class SpringBoneSolver {
 			} else {
 				p.node.quaternion.copy(p.swingQuat).multiply(p.baseQuat).normalize();
 			}
-			p.node.updateWorldMatrix(true, false);
+			this.refreshWorld(p);
 		}
 	}
 

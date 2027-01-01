@@ -1,16 +1,9 @@
-import { type PointerEvent, useEffect, useRef, useState } from "react";
+import { useTimelineClock } from "../useTimelineClock";
+import { type PointerEvent, useEffect, useRef } from "react";
 import { evaluateItemPose, isItemOn } from "../../engine/DirectorEngine";
 import { drawOverlays, isOverlayItem, loadOverlayFonts, overlaySize } from "../../engine/OverlayRenderer";
 import { computeCropRect } from "../../export/exportSpec";
 import { useStudioStore } from "../../store/useStudioStore";
-
-interface Box {
-	x: number;
-	y: number;
-	width: number;
-	height: number;
-	rotation: number;
-}
 
 /** Text, pictures and videos over the viewport, laid out on the export frame, with a box to drag the selected one. */
 export function OverlayLayer() {
@@ -23,9 +16,8 @@ function Overlays() {
 	const viewport = useStudioStore((s) => s.viewport);
 	const exportSettings = useStudioStore((s) => s.exportSettings);
 	const items = useStudioStore((s) => s.director.items);
-	const time = useStudioStore((s) => s.timeline.time);
+	const box = useRef<HTMLDivElement>(null);
 	const selection = useStudioStore((s) => s.directorSelection);
-	const [box, setBox] = useState<Box | null>(null);
 
 	const rect = computeCropRect(viewport.width, viewport.height, exportSettings);
 	const selectedId =
@@ -55,23 +47,24 @@ function Overlays() {
 		return () => cancelAnimationFrame(frame);
 	}, [items, rect.width, rect.height, viewport.dpr]);
 
-	useEffect(() => {
+	useTimelineClock((time) => {
+		const el = box.current;
+		if (!el) return;
 		const ctx = canvasRef.current?.getContext("2d");
 		if (!ctx || !selected || !isOverlayItem(selected) || !isItemOn(selected, time)) {
-			setBox(null);
+			el.hidden = true;
 			return;
 		}
 		const pose = evaluateItemPose(selected, time);
 		const size = overlaySize(ctx, selected, pose, rect.width, rect.height);
-		setBox(
-			size && {
-				...size,
-				x: (pose.x / 100) * rect.width,
-				y: (pose.y / 100) * rect.height,
-				rotation: pose.rotation,
-			},
-		);
-	}, [selected, time, rect.width, rect.height]);
+		el.hidden = !size;
+		if (!size) return;
+		el.style.left = `${pose.x}%`;
+		el.style.top = `${pose.y}%`;
+		el.style.width = `${size.width}px`;
+		el.style.height = `${size.height}px`;
+		el.style.transform = `translate(-50%, -50%) rotate(${pose.rotation}deg)`;
+	});
 
 	const drag = (e: PointerEvent<HTMLElement>, mode: "move" | "resize") => {
 		if (e.button !== 0 || !selected || !isOverlayItem(selected)) return;
@@ -114,18 +107,12 @@ function Overlays() {
 			style={{ left: rect.x, top: rect.y, width: rect.width, height: rect.height }}
 		>
 			<canvas ref={canvasRef} className="absolute inset-0 h-full w-full" />
-			{box && (
+			{selected && isOverlayItem(selected) && (
 				<div
 					onPointerDown={(e) => drag(e, "move")}
 					title="Drag to move, drag a corner to resize"
 					className="pointer-events-auto absolute cursor-move border-2 border-dashed border-[var(--accent)]"
-					style={{
-						left: box.x,
-						top: box.y,
-						width: box.width,
-						height: box.height,
-						transform: `translate(-50%, -50%) rotate(${box.rotation}deg)`,
-					}}
+					ref={box}
 				>
 					{["-top-1.5 -left-1.5", "-top-1.5 -right-1.5", "-bottom-1.5 -left-1.5", "-right-1.5 -bottom-1.5"].map(
 						(corner) => (

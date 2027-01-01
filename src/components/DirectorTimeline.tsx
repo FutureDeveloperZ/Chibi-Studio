@@ -1,3 +1,4 @@
+import { readTime, useTimelineClock, useTransport } from "./useTimelineClock";
 import {
 	Activity,
 	Box,
@@ -181,7 +182,7 @@ const ITEM_CURVES: Record<DirectorItem["kind"], ReadonlyArray<{ name: string; of
 const RULER_STEPS = [0.25, 0.5, 1, 2, 5, 10, 15, 30, 60];
 
 export function DirectorTimeline() {
-	const timeline = useStudioStore((s) => s.timeline);
+	const timeline = useTransport();
 	const slots = useStudioStore((s) => s.slots);
 	const activeId = useStudioStore((s) => s.activeId);
 	const props = useStudioStore((s) => s.props);
@@ -252,7 +253,7 @@ export function DirectorTimeline() {
 		director.durationFixed && director.durationSec !== null
 			? clamp(director.durationSec, MIN_TIMELINE_SEC, MAX_TIMELINE_SEC)
 			: Math.max(timeline.duration, director.durationSec ?? 0, MIN_TIMELINE_SEC);
-	const currentTime = clamp(timeline.time, 0, duration);
+	const getTime = useCallback(() => clamp(readTime(), 0, duration), [duration]);
 	const trimStart = clamp(timeline.trimStart, 0, duration);
 	const trimEnd = clamp(timeline.trimEnd, trimStart, duration);
 	const activeSlot = slots.find((s) => s.id === activeId) ?? slots[0];
@@ -331,8 +332,8 @@ export function DirectorTimeline() {
 				return clamp(roundFrame(rawSec), 0, upper);
 			}
 			const candidates: number[] = excludeEnd
-				? [0, currentTime, trimStart]
-				: [0, duration, currentTime, trimStart, trimEnd];
+				? [0, getTime(), trimStart]
+				: [0, duration, getTime(), trimStart, trimEnd];
 			for (const c of director.danceCues) {
 				if (excludeIds?.has(c.id)) continue;
 				candidates.push(c.startSec, c.startSec + c.durationSec);
@@ -373,7 +374,7 @@ export function DirectorTimeline() {
 			setSnapGuideSec(null);
 			return clamp(roundFrame(rawSec), 0, upper);
 		},
-		[director, duration, currentTime, trimStart, trimEnd, visibleBeats, pps],
+		[director, duration, getTime, trimStart, trimEnd, visibleBeats, pps],
 	);
 
 	// ─── Quick Creation Actions ────────────────────────────────────────────────
@@ -395,7 +396,7 @@ export function DirectorTimeline() {
 	);
 
 	const pinCurrentCueOnSlot = useCallback(
-		(slotId: number, startAtSec = currentTime) => {
+		(slotId: number, startAtSec = getTime()) => {
 			const slot = slots.find((s) => s.id === slotId);
 			if (!slot) return;
 			const { chainSequence } = useStudioStore.getState().timeline;
@@ -405,11 +406,11 @@ export function DirectorTimeline() {
 			addClips([slotId], [{ motionId, clip, chain, label: clip, seconds }], roundFrame(startAtSec));
 			setFocusedTrack({ kind: "slot", slotId });
 		},
-		[slots, currentTime, duration, variantMap, runtime],
+		[slots, getTime, duration, variantMap, runtime],
 	);
 
 	const pinDanceByIdOnSlot = useCallback(
-		(slotId: number, danceId: string, startAtSec = currentTime) => {
+		(slotId: number, danceId: string, startAtSec = getTime()) => {
 			const meta = getBuiltInDanceMeta(danceId) ?? userDances.find((d) => d.id === danceId);
 			if (!meta) return;
 			addClips(
@@ -419,11 +420,11 @@ export function DirectorTimeline() {
 			);
 			setFocusedTrack({ kind: "slot", slotId });
 		},
-		[currentTime, userDances],
+		[getTime, userDances],
 	);
 
 	const addSlotTransformKeyAt = useCallback(
-		(slotId: number, atSec = currentTime) => {
+		(slotId: number, atSec = getTime()) => {
 			const slot = slots.find((s) => s.id === slotId);
 			if (!slot) return;
 			upsertSlotKeyframe(slotId, {
@@ -436,11 +437,11 @@ export function DirectorTimeline() {
 			setExpandedSlots((prev) => ({ ...prev, [slotId]: true }));
 			setFocusedTrack({ kind: "slot", slotId });
 		},
-		[slots, currentTime, upsertSlotKeyframe],
+		[slots, getTime, upsertSlotKeyframe],
 	);
 
 	const addPropKeyAt = useCallback(
-		(propId: string, atSec = currentTime) => {
+		(propId: string, atSec = getTime()) => {
 			const prop = props.find((p) => p.id === propId);
 			if (!prop) return;
 			upsertPropKeyframe(propId, {
@@ -453,11 +454,11 @@ export function DirectorTimeline() {
 			});
 			setFocusedTrack({ kind: "prop", propId });
 		},
-		[props, currentTime, upsertPropKeyframe],
+		[props, getTime, upsertPropKeyframe],
 	);
 
 	const addStageKeyAt = useCallback(
-		(atSec = currentTime) => {
+		(atSec = getTime()) => {
 			upsertStageKeyframe({
 				t: roundFrame(atSec),
 				animeAngle: stage.animeAngle,
@@ -467,11 +468,11 @@ export function DirectorTimeline() {
 			});
 			setFocusedTrack({ kind: "stage" });
 		},
-		[currentTime, stage.animeAngle, stage.stage3d.exposure, stage.stage3d.fogDensity, upsertStageKeyframe],
+		[getTime, stage.animeAngle, stage.stage3d.exposure, stage.stage3d.fogDensity, upsertStageKeyframe],
 	);
 
 	const addFxKeyAt = useCallback(
-		(atSec = currentTime) => {
+		(atSec = getTime()) => {
 			upsertFxKeyframe({
 				t: roundFrame(atSec),
 				spotlights: stage.fx.spotlights,
@@ -486,28 +487,28 @@ export function DirectorTimeline() {
 			});
 			setFocusedTrack({ kind: "fx" });
 		},
-		[currentTime, stage.fx, upsertFxKeyframe],
+		[getTime, stage.fx, upsertFxKeyframe],
 	);
 
 	const handleToolbarAddKeyframe = () => {
 		if (focusedTrack.kind === "camera") {
-			keyCamera(focusedTrack.cameraId, currentTime);
+			keyCamera(focusedTrack.cameraId, getTime());
 		} else if (focusedTrack.kind === "item") {
-			keyDirectorItem(focusedTrack.itemId, currentTime);
+			keyDirectorItem(focusedTrack.itemId, getTime());
 		} else if (focusedTrack.kind === "prop") {
-			addPropKeyAt(focusedTrack.propId, currentTime);
+			addPropKeyAt(focusedTrack.propId, getTime());
 		} else if (focusedTrack.kind === "stage") {
-			addStageKeyAt(currentTime);
+			addStageKeyAt(getTime());
 		} else if (focusedTrack.kind === "fx") {
-			addFxKeyAt(currentTime);
+			addFxKeyAt(getTime());
 		} else if (activeSlot) {
-			addSlotTransformKeyAt(focusedTrack.slotId ?? activeSlot.id, currentTime);
+			addSlotTransformKeyAt(focusedTrack.slotId ?? activeSlot.id, getTime());
 		}
 	};
 
 	const handleAddMarker = () => {
 		addTimelineMarker({
-			t: roundFrame(currentTime),
+			t: roundFrame(getTime()),
 			label: `Cue ${director.markers.length + 1}`,
 		});
 	};
@@ -870,7 +871,7 @@ export function DirectorTimeline() {
 
 	// Resolve selected entity for inline inspector & Curves view
 	const cues = useMemo(
-		() => editableCues({ slots, director, timeline, variantMap, runtime }),
+		() => editableCues({ slots, director, timeline: useStudioStore.getState().timeline, variantMap, runtime }),
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 		[slots, director.danceCues, timeline.duration, timeline.chainSequence, variantMap, runtime],
 	);
@@ -921,13 +922,14 @@ export function DirectorTimeline() {
 		else if (selection.kind === "fxKf") updateFxKeyframe(selection.id, { ease });
 	};
 
-	const canSplitCue =
-		selectedCue !== null &&
-		currentTime > selectedCue.startSec + 0.16 &&
-		currentTime < selectedCue.startSec + selectedCue.durationSec - 0.16;
+	const canSplitCue = useStudioStore(({ timeline }) => {
+		const t = clamp(timeline.time, 0, duration);
+		return selectedCue !== null && t > selectedCue.startSec + 0.16 &&
+			t < selectedCue.startSec + selectedCue.durationSec - 0.16;
+	});
 
 	const handleTogglePlay = () => {
-		if (!timeline.playing && currentTime >= trimEnd - 0.005) {
+		if (!timeline.playing && getTime() >= trimEnd - 0.005) {
 			seekTimeline(trimStart);
 		}
 		updateTimeline({ playing: !timeline.playing });
@@ -946,14 +948,29 @@ export function DirectorTimeline() {
 		}
 	};
 
-	const playheadX = secToPx(currentTime);
+	const cap = useRef<HTMLDivElement>(null);
+	const needle = useRef<HTMLDivElement>(null);
+	const clock = useRef<HTMLSpanElement>(null);
+	const menuClock = useRef<HTMLSpanElement>(null);
+	useTimelineClock((time) => {
+		const t = clamp(time, 0, duration);
+		const x = secToPx(t);
+		for (const [el, margin] of [[cap.current, 6], [needle.current, 2]] as const) {
+			if (!el) continue;
+			el.hidden = x < -margin || x > laneViewportWidth + margin;
+			el.style.left = `${x}px`;
+		}
+		const text = formatTimecode(t);
+		if (clock.current) clock.current.textContent = text;
+		if (menuClock.current) menuClock.current.textContent = text;
+	});
 	const endHandleX = secToPx(duration);
 
 	const lane: Lane = {
 		pps,
 		width: laneViewportWidth,
 		duration,
-		currentTime,
+		get currentTime() { return getTime(); },
 		selection,
 		secToPx,
 		secAt: (e) =>
@@ -1116,7 +1133,7 @@ export function DirectorTimeline() {
 						type="button"
 						disabled={!canSplitCue}
 						onClick={() => {
-							if (selectedCue) splitDirectorDanceCue(selectedCue.id, currentTime);
+							if (selectedCue) splitDirectorDanceCue(selectedCue.id, getTime());
 						}}
 						title={
 							canSplitCue
@@ -1218,7 +1235,7 @@ export function DirectorTimeline() {
 					</button>
 
 					<div className="enikk-mono ml-1.5 flex items-center gap-1 text-[12px] font-bold">
-						<span className="text-[var(--accent)]">{formatTimecode(currentTime)}</span>
+						<span className="text-[var(--accent)]" ref={clock} />
 						<span className="text-[var(--muted)]" aria-hidden="true">
 							/
 						</span>
@@ -1498,7 +1515,6 @@ export function DirectorTimeline() {
 							<CurveGraphSvg
 								channels={curvesSeries.channels}
 								duration={duration}
-								currentTime={currentTime}
 								onScrub={(t) => seekTimeline(t)}
 							/>
 						)}
@@ -1536,18 +1552,18 @@ export function DirectorTimeline() {
 							{addMenuOpen && (
 								<AddMenu
 									anchor={addMenuRef}
-									timecode={formatTimecode(currentTime)}
+									timecode={<span ref={menuClock} />}
 									onClose={() => setAddMenuOpen(false)}
-									onPinCue={() => activeSlot && pinCurrentCueOnSlot(activeSlot.id, currentTime)}
-									onPinDance={(id) => activeSlot && pinDanceByIdOnSlot(activeSlot.id, id, currentTime)}
+									onPinCue={() => activeSlot && pinCurrentCueOnSlot(activeSlot.id, getTime())}
+									onPinDance={(id) => activeSlot && pinDanceByIdOnSlot(activeSlot.id, id, getTime())}
 									onCameraKey={() => {
 										const camera = cameraInUse();
 										setFocusedTrack({ kind: "camera", cameraId: camera.id });
-										keyCamera(camera.id, roundFrame(currentTime));
+										keyCamera(camera.id, roundFrame(getTime()));
 									}}
-									onTransformKey={() => activeSlot && addSlotTransformKeyAt(activeSlot.id, currentTime)}
-									onStageKey={() => addStageKeyAt(currentTime)}
-									onFxKey={() => addFxKeyAt(currentTime)}
+									onTransformKey={() => activeSlot && addSlotTransformKeyAt(activeSlot.id, getTime())}
+									onStageKey={() => addStageKeyAt(getTime())}
+									onFxKey={() => addFxKeyAt(getTime())}
 									onMarker={handleAddMarker}
 								/>
 							)}
@@ -1677,14 +1693,12 @@ export function DirectorTimeline() {
 							)}
 
 							{/* Playhead Cap */}
-							{playheadX >= -6 && playheadX <= laneViewportWidth + 6 && (
-								<div
-									className="pointer-events-none absolute bottom-0 z-30 -translate-x-1/2"
-									style={{ left: `${playheadX}px` }}
-								>
-									<div className="h-3 w-3 rounded-full border-2 border-[var(--accent)] bg-white shadow" />
-								</div>
-							)}
+							<div
+								className="pointer-events-none absolute bottom-0 z-30 -translate-x-1/2"
+								ref={cap}
+							>
+								<div className="h-3 w-3 rounded-full border-2 border-[var(--accent)] bg-white shadow" />
+							</div>
 						</div>
 					</div>
 
@@ -1729,12 +1743,10 @@ export function DirectorTimeline() {
 							)}
 
 							{/* Vertical Playhead Needle */}
-							{playheadX >= -2 && playheadX <= laneViewportWidth + 2 && (
-								<div
-									className="absolute inset-y-0 z-30 w-[1.5px] bg-[var(--accent)] shadow-[0_0_8px_rgba(239,207,98,0.65)]"
-									style={{ left: `${playheadX}px` }}
-								/>
-							)}
+							<div
+								className="absolute inset-y-0 z-30 w-[1.5px] bg-[var(--accent)] shadow-[0_0_8px_rgba(239,207,98,0.65)]"
+								ref={needle}
+							/>
 						</div>
 
 						{/* ── 1. Character Slot Rows ── */}
@@ -1807,7 +1819,7 @@ export function DirectorTimeline() {
 												type="button"
 												onClick={(e) => {
 													e.stopPropagation();
-													pinCurrentCueOnSlot(slot.id, currentTime);
+													pinCurrentCueOnSlot(slot.id, getTime());
 												}}
 												title={`Add ${slotName}'s current clip at playhead`}
 												className="grid h-5 w-5 shrink-0 place-items-center rounded border border-transparent text-[var(--muted)] opacity-70 transition hover:border-[var(--cyan)] hover:bg-[var(--cyan-soft)] hover:text-[var(--cyan)] group-hover:opacity-100"
@@ -1923,7 +1935,7 @@ export function DirectorTimeline() {
 												<span>Transform</span>
 												<button
 													type="button"
-													onClick={() => addSlotTransformKeyAt(slot.id, currentTime)}
+													onClick={() => addSlotTransformKeyAt(slot.id, getTime())}
 													title="Keyframe Position / Rotation / Scale at playhead"
 													className="grid h-4 w-4 place-items-center rounded text-[var(--accent)] hover:bg-[var(--panel-subtle)]"
 												>
@@ -2033,7 +2045,7 @@ export function DirectorTimeline() {
 											type="button"
 											onClick={(e) => {
 												e.stopPropagation();
-												addPropKeyAt(prop.id, currentTime);
+												addPropKeyAt(prop.id, getTime());
 											}}
 											title={`Keyframe ${prop.label} at playhead`}
 											className="grid h-5 w-5 place-items-center rounded text-[var(--muted)] hover:text-orange-400"
@@ -2110,7 +2122,7 @@ export function DirectorTimeline() {
 									type="button"
 									onClick={(e) => {
 										e.stopPropagation();
-										addStageKeyAt(currentTime);
+										addStageKeyAt(getTime());
 									}}
 									title="Keyframe Stage light angle, exposure & fog at playhead"
 									className="grid h-5 w-5 place-items-center rounded text-[var(--muted)] hover:text-rose-400"
@@ -2186,7 +2198,7 @@ export function DirectorTimeline() {
 									type="button"
 									onClick={(e) => {
 										e.stopPropagation();
-										addFxKeyAt(currentTime);
+										addFxKeyAt(getTime());
 									}}
 									title="Snapshot current 3D Stage FX state at playhead"
 									className="grid h-5 w-5 place-items-center rounded text-[var(--muted)] hover:text-sky-400"
@@ -2365,11 +2377,10 @@ export function DirectorTimeline() {
 interface CurveGraphSvgProps {
 	channels: Array<{ name: string; color: string; pts: Array<{ t: number; v: number }> }>;
 	duration: number;
-	currentTime: number;
 	onScrub: (t: number) => void;
 }
 
-function CurveGraphSvg({ channels, duration, currentTime, onScrub }: CurveGraphSvgProps) {
+function CurveGraphSvg({ channels, duration, onScrub }: CurveGraphSvgProps) {
 	const allVals = channels.flatMap((c) => c.pts.map((p) => p.v));
 	let minV = Math.min(...allVals);
 	let maxV = Math.max(...allVals);
@@ -2383,6 +2394,12 @@ function CurveGraphSvg({ channels, duration, currentTime, onScrub }: CurveGraphS
 	const span = Math.max(hi - lo, 0.01);
 
 	const mapX = (t: number) => (clamp(t, 0, duration) / Math.max(duration, 0.01)) * 1000;
+	const line = useRef<SVGLineElement>(null);
+	useTimelineClock((time) => {
+		const x = String(mapX(time));
+		line.current?.setAttribute("x1", x);
+		line.current?.setAttribute("x2", x);
+	});
 	const mapY = (v: number) => 180 - ((v - lo) / span) * 160;
 
 	return (
@@ -2434,8 +2451,7 @@ function CurveGraphSvg({ channels, duration, currentTime, onScrub }: CurveGraphS
 
 			{/* Playhead */}
 			<line
-				x1={mapX(currentTime)}
-				x2={mapX(currentTime)}
+				ref={line}
 				y1={0}
 				y2={200}
 				stroke="#efcf62"

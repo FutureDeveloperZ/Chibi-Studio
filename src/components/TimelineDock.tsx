@@ -1,3 +1,4 @@
+import { readTime, useTimelineClock, useTransport } from "./useTimelineClock";
 import {
 	Clapperboard,
 	Expand,
@@ -28,7 +29,7 @@ function formatSec(sec: number): string {
 }
 
 export function TimelineDock() {
-	const timeline = useStudioStore((s) => s.timeline);
+	const timeline = useTransport();
 	const widen = useStudioStore((s) => s.ui.widen);
 	const slots = useStudioStore((s) => s.slots);
 	const activeId = useStudioStore((s) => s.activeId);
@@ -59,27 +60,41 @@ export function TimelineDock() {
 	const duration = Math.max(timeline.duration, 0.001);
 	const trimStart = Math.max(0, Math.min(timeline.trimStart, duration));
 	const trimEnd = Math.max(trimStart, Math.min(timeline.trimEnd, duration));
-	const currentTime = Math.max(0, Math.min(timeline.time, duration));
+	const getTime = () => Math.max(0, Math.min(readTime(), duration));
 	const minGap = Math.min(duration, 1 / TIMELINE_FPS);
 
 	const totalFrames = Math.max(1, Math.round(duration * TIMELINE_FPS) + 1);
-	const currentFrame = Math.min(
-		totalFrames,
-		Math.max(1, Math.floor(currentTime * TIMELINE_FPS + 1e-4) + 1),
-	);
-
 	const startPct = (trimStart / duration) * 100;
 	const endPct = (trimEnd / duration) * 100;
-	const headPct = (currentTime / duration) * 100;
-	const playFillLeft = Math.min(startPct, headPct);
-	const playFillWidth = Math.max(0, headPct - playFillLeft);
+	const head = useRef<HTMLButtonElement>(null);
+	const fill = useRef<HTMLDivElement>(null);
+	const clock = useRef<HTMLSpanElement>(null);
+	const frame = useRef<HTMLSpanElement>(null);
+	useTimelineClock((time) => {
+		const t = Math.max(0, Math.min(time, duration));
+		const pct = (t / duration) * 100;
+		const n = Math.min(totalFrames, Math.max(1, Math.floor(t * TIMELINE_FPS + 1e-4) + 1));
+		const label = formatSec(t);
+		if (clock.current) clock.current.textContent = label;
+		if (frame.current) frame.current.textContent = `F${n}`;
+		if (fill.current) {
+			fill.current.style.left = `${Math.min(startPct, pct)}%`;
+			fill.current.style.width = `${Math.max(0, pct - startPct)}%`;
+		}
+		if (head.current) {
+			head.current.style.left = `${pct}%`;
+			head.current.setAttribute("aria-valuenow", String(Number(t.toFixed(3))));
+			head.current.setAttribute("aria-valuetext", `${label} (Frame ${n} of ${totalFrames})`);
+			head.current.title = `Playhead: ${label} (F${n}/${totalFrames})`;
+		}
+	});
 	const isTrimmed = trimStart > 0.005 || trimEnd < duration - 0.005;
 
 	const clientXToTime = (clientX: number): number => {
 		const rail = railRef.current;
-		if (!rail) return currentTime;
+		if (!rail) return getTime();
 		const rect = rail.getBoundingClientRect();
-		if (rect.width <= 0) return currentTime;
+		if (rect.width <= 0) return getTime();
 		const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
 		return ratio * duration;
 	};
@@ -152,7 +167,7 @@ export function TimelineDock() {
 		const coarseStep = Math.max(10 / TIMELINE_FPS, duration * 0.1);
 		let nextVal: number | null = null;
 
-		const current = kind === "head" ? currentTime : kind === "start" ? trimStart : trimEnd;
+		const current = kind === "head" ? getTime() : kind === "start" ? trimStart : trimEnd;
 		const minBound = kind === "end" ? Math.min(duration, trimStart + minGap) : 0;
 		const maxBound = kind === "start" ? Math.max(0, trimEnd - minGap) : duration;
 
@@ -187,7 +202,7 @@ export function TimelineDock() {
 	};
 
 	const handleTogglePlay = () => {
-		if (!timeline.playing && currentTime >= trimEnd - 0.005) {
+		if (!timeline.playing && getTime() >= trimEnd - 0.005) {
 			seekTimeline(trimStart);
 		}
 		updateTimeline({ playing: !timeline.playing });
@@ -340,10 +355,10 @@ export function TimelineDock() {
 				{/* Center: Live Timecode + Active Clip / Chain Badge */}
 				<div className="flex flex-wrap items-center gap-2">
 					<span className="enikk-mono text-[11.5px] font-semibold text-[var(--text)]">
-						{formatSec(currentTime)} <span className="text-[var(--muted)]">/</span>{" "}
+						<span ref={clock} /> <span className="text-[var(--muted)]">/</span>{" "}
 						{formatSec(timeline.duration)}
 						<span className="mx-1.5 text-[var(--muted)]">·</span>
-						<span className="text-[var(--accent)]">F{currentFrame}</span>{" "}
+						<span className="text-[var(--accent)]" ref={frame} />{" "}
 						<span className="text-[var(--muted)]">/ {totalFrames}</span>
 					</span>
 
@@ -442,12 +457,7 @@ export function TimelineDock() {
 						}}
 					/>
 					<div
-						className="timeline-play-fill"
-						style={{
-							left: `${playFillLeft}%`,
-							width: `${playFillWidth}%`,
-						}}
-					/>
+						className="timeline-play-fill" ref={fill} />
 				</div>
 
 				{/* Trim Start Thumb (Cyan) */}
@@ -475,13 +485,10 @@ export function TimelineDock() {
 					aria-label="Timeline playhead"
 					aria-valuemin={0}
 					aria-valuemax={Number(duration.toFixed(3))}
-					aria-valuenow={Number(currentTime.toFixed(3))}
-					aria-valuetext={`${formatSec(currentTime)} (Frame ${currentFrame} of ${totalFrames})`}
-					title={`Playhead: ${formatSec(currentTime)} (F${currentFrame}/${totalFrames})`}
+					ref={head}
 					className={`timeline-thumb timeline-thumb-head ${
 						dragging === "head" ? "scale-110" : ""
 					}`}
-					style={{ left: `${headPct}%` }}
 					onPointerDown={(e) => beginDrag("head", e)}
 					onKeyDown={(e) => handleThumbKeyDown("head", e)}
 				/>

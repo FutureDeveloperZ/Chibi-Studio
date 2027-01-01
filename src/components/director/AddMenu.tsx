@@ -21,7 +21,7 @@ import {
 	UserPlus,
 	Volume2,
 } from "lucide-react";
-import { type KeyboardEvent, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { BUILT_IN_DANCES } from "../../engine/BuiltInDances";
 import {
@@ -79,7 +79,7 @@ const SCENE_GROUPS: Entry[][] = [
 
 export interface AddMenuProps {
 	anchor: RefObject<HTMLElement | null>;
-	timecode: string;
+	timecode: ReactNode;
 	onClose: () => void;
 	onPinCue: () => void;
 	onPinDance: (danceId: string) => void;
@@ -193,7 +193,7 @@ export function AddMenu(props: AddMenuProps) {
 			{keys && <kbd className="enikk-mono pl-3 text-[10px] font-normal text-[var(--muted)]">{keys}</kbd>}
 		</button>
 	);
-	const heading = (text: string) => (
+	const heading = (text: ReactNode) => (
 		<div className="px-2 pt-0.5 pb-1 text-[11px] font-bold text-[var(--muted)]">{text}</div>
 	);
 
@@ -219,7 +219,7 @@ export function AddMenu(props: AddMenuProps) {
 				))}
 			</div>
 			<div className="mt-1.5 flex w-full flex-col border-[var(--line)] pt-1.5 max-sm:border-t sm:mt-0 sm:ml-1.5 sm:w-[212px] sm:border-l sm:pt-0 sm:pl-1.5">
-				{heading(`At the playhead, ${props.timecode}`)}
+				{heading(<>At the playhead, {props.timecode}</>)}
 				{atPlayhead.map(row)}
 				<div className="mt-1 border-t border-[var(--line)] pt-1.5">
 					{heading("Drop in a dance")}

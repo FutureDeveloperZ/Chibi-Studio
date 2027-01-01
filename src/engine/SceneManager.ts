@@ -33,7 +33,7 @@ import { isCustomDanceId } from "./BuiltInDances";
 import { CameraBodies } from "./CameraBodies";
 import { anglesFromQuaternion, withCameraAngles, withCameraPosition } from "./cameraPose";
 import { CameraRig } from "./CameraRig";
-import { canonicalBoneKey, isWeaponBone } from "./canonicalBones";
+import { findCanonicalBone, isWeaponBone } from "./canonicalBones";
 import { loadDanceSource, type RetargetedDanceClip, retargetDanceToInstance } from "./DanceRetargeter";
 import {
 	computeDirectorDuration,
@@ -80,6 +80,7 @@ type SlotMotion = { kind: "pack"; pack: LoadedSdpPack } | { kind: "dance"; clip:
 /** Loaded motions a character may hold on to before the ones their track doesn't use are let go. */
 const MAX_SPARE_MOTIONS = 8;
 const OWN_MOTION = "__SAME__";
+const HEAD_KEY = "bip001 head";
 const NO_BONES: ReadonlySet<string> = new Set();
 
 interface ManagedSlot extends SlotMountHost {
@@ -998,10 +999,9 @@ export class SceneManager {
 				at.setFromMatrixPosition(managed.slotGroup.matrixWorld);
 				const { x, y, z } = at;
 				const height = managed.slotGroup.scale.y;
-				const { boneMap, bonePaths, hipsNode } = managed.instance;
+				const { hipsNode } = managed.instance;
 				if (target.part === "head") {
-					const path = bonePaths.find((p) => canonicalBoneKey(p) === "bip001 head");
-					const head = path ? boneMap[path] : undefined;
+					const head = findCanonicalBone(managed.instance, HEAD_KEY);
 					if (!head) return [x, y + 1.5 * height, z];
 					head.updateWorldMatrix(true, false);
 					at.setFromMatrixPosition(head.matrixWorld);
@@ -1692,10 +1692,7 @@ export class SceneManager {
 
 		const bonePref = state.stage.cameraRig.trackBone;
 		if (bonePref === "head") {
-			const headPath = managed.instance.bonePaths.find(
-				(p) => canonicalBoneKey(p) === "bip001 head",
-			);
-			const node = headPath ? managed.instance.boneMap[headPath] : undefined;
+			const node = findCanonicalBone(managed.instance, HEAD_KEY);
 			if (node) {
 				node.updateWorldMatrix(true, false);
 				return this.tmpTrackVec.setFromMatrixPosition(node.matrixWorld);
@@ -1720,10 +1717,7 @@ export class SceneManager {
 		if (typeof slot.rig.lookAt === "number" && slot.rig.lookAt !== slot.id) {
 			const targetManaged = this.managedSlots.get(slot.rig.lookAt);
 			if (targetManaged?.instance) {
-				const headPath = targetManaged.instance.bonePaths.find(
-					(p) => canonicalBoneKey(p) === "bip001 head",
-				);
-				const headNode = headPath ? targetManaged.instance.boneMap[headPath] : undefined;
+				const headNode = findCanonicalBone(targetManaged.instance, HEAD_KEY);
 				if (headNode) {
 					headNode.updateWorldMatrix(true, false);
 					return this.tmpLookAtVec.setFromMatrixPosition(headNode.matrixWorld);
@@ -2159,13 +2153,7 @@ export class SceneManager {
 			let focus = new THREE.Vector3(0, 1.48, 0);
 			if (managed?.instance) {
 				managed.slotGroup.updateWorldMatrix(true, true);
-				let headNode: THREE.Object3D | null = null;
-				for (const path of managed.instance.bonePaths) {
-					if (canonicalBoneKey(path) === "bip001 head") {
-						headNode = managed.instance.boneMap[path] ?? null;
-						break;
-					}
-				}
+				const headNode = findCanonicalBone(managed.instance, HEAD_KEY);
 				if (headNode) {
 					focus.setFromMatrixPosition(headNode.matrixWorld);
 					focus.y += 0.14;

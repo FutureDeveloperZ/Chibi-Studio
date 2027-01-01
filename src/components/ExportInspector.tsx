@@ -1,3 +1,4 @@
+import { useTransport } from "./useTimelineClock";
 import { Clapperboard, Crop, Download } from "lucide-react";
 import { useMemo } from "react";
 import { exportPlan } from "../export/exportPlan";
@@ -10,7 +11,7 @@ export function ExportInspector() {
 	const exportSettings = useStudioStore((s) => s.exportSettings);
 	const exportSubject = useStudioStore((s) => s.exportSubject);
 	const viewport = useStudioStore((s) => s.viewport);
-	const timeline = useStudioStore((s) => s.timeline);
+	const timeline = useTransport();
 	const slots = useStudioStore((s) => s.slots);
 	const activeId = useStudioStore((s) => s.activeId);
 	const variantMap = useStudioStore((s) => s.variantMap);
@@ -28,7 +29,7 @@ export function ExportInspector() {
 				exportSettings,
 				exportSubject,
 				viewport,
-				timeline,
+				timeline: useStudioStore.getState().timeline,
 				slots,
 				activeId,
 				variantMap,

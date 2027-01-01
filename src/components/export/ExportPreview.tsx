@@ -1,3 +1,4 @@
+import { readTime, useTimelineClock } from "../useTimelineClock";
 import { Loader2, Music2, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { estimateExportBytes, type ExportPlan } from "../../export/exportPlan";
@@ -28,7 +29,7 @@ export function ExportPreview({
 }: ExportPreviewProps) {
 	const exportSettings = useStudioStore((s) => s.exportSettings);
 	const updateExportSettings = useStudioStore((s) => s.updateExportSettings);
-	const timeline = useStudioStore((s) => s.timeline);
+	const duration = useStudioStore((s) => s.timeline.duration);
 	const seekTimeline = useStudioStore((s) => s.seekTimeline);
 	const stage = useStudioStore((s) => s.stage);
 	const director = useStudioStore((s) => s.director);
@@ -85,16 +86,21 @@ export function ExportPreview({
 			if (prev < plan.timing.startSec || prev > plan.timing.endSec) {
 				return Math.max(
 					plan.timing.startSec,
-					Math.min(plan.timing.endSec, timeline.time),
+					Math.min(plan.timing.endSec, readTime()),
 				);
 			}
 			return prev;
 		});
-	}, [open, plan.timing.startSec, plan.timing.endSec, timeline.time]);
+	}, [open, plan.timing.startSec, plan.timing.endSec]);
 
-	const sampleTime = isStill
-		? Math.max(0, Math.min(timeline.duration, timeline.time))
-		: Math.max(plan.timing.startSec, Math.min(plan.timing.endSec, localTime));
+	const sampleTime = Math.max(plan.timing.startSec, Math.min(plan.timing.endSec, localTime));
+	const scrubber = useRef<HTMLInputElement>(null);
+	const label = useRef<HTMLSpanElement>(null);
+	useTimelineClock(open && isStill ? (time) => {
+		const t = Math.max(0, Math.min(duration, time));
+		if (scrubber.current) scrubber.current.value = String(t);
+		if (label.current) label.current.textContent = formatLength(t);
+	} : null);
 
 	// Debounced offscreen preview render. Keeps the old frame visible while updating.
 	useEffect(() => {
@@ -102,43 +108,57 @@ export function ExportPreview({
 			setRendering(false);
 			return;
 		}
-		const controller = new AbortController();
-		setRendering(true);
+		const schedule = (time: number) => {
+			const controller = new AbortController();
+			setRendering(true);
 
-		const timer = window.setTimeout(() => {
-			void renderExportPreview(sampleTime, controller.signal)
-				.then((result) => {
-					if (controller.signal.aborted) return;
-					if (result) {
-						lastBitmapRef.current = result.canvas;
-						const target = canvasRef.current;
-						if (target) {
-							target.width = result.canvas.width;
-							target.height = result.canvas.height;
-							const ctx = target.getContext("2d");
-							if (ctx) {
-								ctx.clearRect(0, 0, target.width, target.height);
-								ctx.drawImage(result.canvas, 0, 0);
+			const timer = window.setTimeout(() => {
+				void renderExportPreview(time, controller.signal)
+					.then((result) => {
+						if (controller.signal.aborted) return;
+						if (result) {
+							lastBitmapRef.current = result.canvas;
+							const target = canvasRef.current;
+							if (target) {
+								target.width = result.canvas.width;
+								target.height = result.canvas.height;
+								const ctx = target.getContext("2d");
+								if (ctx) {
+									ctx.clearRect(0, 0, target.width, target.height);
+									ctx.drawImage(result.canvas, 0, 0);
+								}
 							}
+							setMeasuredFrame({
+								kind: plan.format === "gif" ? "gif" : "png",
+								bytes: result.frameBytes,
+							});
+							setHasPreview(true);
 						}
-						setMeasuredFrame({
-							kind: plan.format === "gif" ? "gif" : "png",
-							bytes: result.frameBytes,
-						});
-						setHasPreview(true);
-					}
-				})
-				.catch(() => {
-					// Ignore aborted or transient preview failures; previous frame stays visible.
-				})
-				.finally(() => {
-					if (!controller.signal.aborted) setRendering(false);
-				});
-		}, 250);
+					})
+					.catch(() => {
+						// Ignore aborted or transient preview failures; previous frame stays visible.
+					})
+					.finally(() => {
+						if (!controller.signal.aborted) setRendering(false);
+					});
+			}, 250);
 
+			return () => {
+				window.clearTimeout(timer);
+				controller.abort();
+			};
+		};
+		if (!isStill) return schedule(sampleTime);
+		const sample = () => schedule(Math.max(0, Math.min(duration, readTime())));
+		let cancel = sample();
+		const unsubscribe = useStudioStore.subscribe((state, prev) => {
+			if (state.timeline.time === prev.timeline.time) return;
+			cancel();
+			cancel = sample();
+		});
 		return () => {
-			window.clearTimeout(timer);
-			controller.abort();
+			unsubscribe();
+			cancel();
 		};
 	}, [
 		open,
@@ -146,6 +166,8 @@ export function ExportPreview({
 		isWav,
 		sceneBridge,
 		sampleTime,
+		isStill,
+		duration,
 		plan.format,
 		plan.width,
 		plan.height,
@@ -175,7 +197,7 @@ export function ExportPreview({
 
 	const scrubberMin = isStill ? 0 : plan.timing.startSec;
 	const scrubberMax = isStill
-		? Math.max(0.05, timeline.duration)
+		? Math.max(0.05, duration)
 		: Math.max(plan.timing.startSec + 0.01, plan.timing.endSec);
 	const scrubberDisabled = scrubberMax - scrubberMin <= 0.015;
 
@@ -278,7 +300,9 @@ export function ExportPreview({
 								max={scrubberMax}
 								step={0.01}
 								disabled={scrubberDisabled}
-								value={sampleTime}
+								ref={scrubber}
+								key={isStill ? "still" : "clip"}
+								value={isStill ? undefined : sampleTime}
 								onChange={(e) => {
 									const next = Number.parseFloat(e.target.value);
 									if (!Number.isFinite(next)) return;
@@ -290,7 +314,7 @@ export function ExportPreview({
 								}}
 							/>
 							<span className="enikk-mono text-[11px] text-[var(--muted)] shrink-0">
-								{formatLength(sampleTime)}
+								{isStill ? <span ref={label} /> : formatLength(sampleTime)}
 							</span>
 						</div>
 					</>

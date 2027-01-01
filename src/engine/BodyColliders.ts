@@ -579,6 +579,7 @@ export class BodyColliders {
 		}
 	}
 
+	/** Re-reads torso capsules. The instance's world matrices must already be current. */
 	updateTorso(): void {
 		for (const s of this.shapes) {
 			if (s.group === ColliderGroup.torso) {
@@ -587,11 +588,10 @@ export class BodyColliders {
 		}
 	}
 
+	/** Callers refresh the whole scene first, so bone matrices are read as they are. */
 	private updateShape(s: BodyCapsule): void {
-		s.start.updateWorldMatrix(true, false);
 		s.a.copy(s.localOffset).applyMatrix4(s.start.matrixWorld);
 		if (s.end) {
-			s.end.updateWorldMatrix(true, false);
 			s.b.setFromMatrixPosition(s.end.matrixWorld);
 			if (s.startFraction > 0) {
 				s.a.lerp(s.b, s.startFraction);

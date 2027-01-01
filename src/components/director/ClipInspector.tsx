@@ -1,3 +1,4 @@
+import { readTime } from "../useTimelineClock";
 import {
 	Clock,
 	Copy,
@@ -42,11 +43,9 @@ function round3(value: number): number {
 export function ClipInspector({
 	cue,
 	resting,
-	time,
 }: {
 	cue: DirectorDanceCue;
 	resting: boolean;
-	time: number;
 }) {
 	const variantMap = useStudioStore((s) => s.variantMap);
 	const localModels = useStudioStore((s) => s.localModels);
@@ -54,7 +53,7 @@ export function ClipInspector({
 	const userDances = useStudioStore((s) => s.userDances);
 	const beatSync = useStudioStore((s) => s.beatSync);
 	const director = useStudioStore((s) => s.director);
-	const timeline = useStudioStore((s) => s.timeline);
+	const duration = useStudioStore((s) => s.timeline.duration);
 
 	const store = useStudioStore.getState();
 	const isDance = isCustomDanceId(cue.motionId);
@@ -74,15 +73,16 @@ export function ClipInspector({
 	const timelineEnd =
 		director.durationFixed && director.durationSec !== null
 			? clamp(director.durationSec, MIN_TIMELINE_SEC, MAX_TIMELINE_SEC)
-			: Math.max(timeline.duration, director.durationSec ?? 0, MIN_TIMELINE_SEC);
+			: Math.max(duration, director.durationSec ?? 0, MIN_TIMELINE_SEC);
 
 	const loopSec = clipLoopSeconds(cue, { variantMap, runtime, userDances, beatSync });
 	const speed = cue.speed ?? 1;
 	const offsetSec = cue.offsetSec ?? 0;
 	const isLooping = cue.loop !== false;
 
-	const canSplit =
-		time > cue.startSec + 0.16 && time < cue.startSec + cue.durationSec - 0.16;
+	const canSplit = useStudioStore(({ timeline: { time } }) =>
+		time > cue.startSec + 0.16 && time < cue.startSec + cue.durationSec - 0.16,
+	);
 
 	const setLength = (nextSec: number) => {
 		store.resizeDirectorDanceCue(cue.id, clamp(round3(nextSec), MIN_CLIP_SEC, MAX_TIMELINE_SEC));
@@ -118,7 +118,7 @@ export function ClipInspector({
 			title: canSplit
 				? "Split clip at playhead"
 				: "Move playhead inside this clip to split",
-			onClick: () => store.splitDirectorDanceCue(cue.id, time),
+			onClick: () => store.splitDirectorDanceCue(cue.id, readTime()),
 		},
 		{
 			id: "duplicate",

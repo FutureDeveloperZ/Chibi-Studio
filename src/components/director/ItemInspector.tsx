@@ -1,3 +1,4 @@
+import { readTime } from "../useTimelineClock";
 import {
 	AlertTriangle,
 	Camera,
@@ -33,6 +34,7 @@ import type {
 	LightPose,
 	OverlayItem,
 	OverlayPose,
+	ScreenItem,
 	ScreenPose,
 	TextFont,
 	TextItem,
@@ -175,15 +177,13 @@ function itemKindSubtitle(item: DirectorItem): string {
 export function ItemInspector({
 	item,
 	keyId,
-	time,
 }: {
 	item: DirectorItem;
 	keyId: string | null;
-	time: number;
 }) {
 	const store = useStudioStore.getState();
 	const change: Change = (fn) => store.updateDirectorItem(item.id, fn);
-	const setPose = (patch: Record<string, number>) => store.poseDirectorItem(item.id, patch, time);
+	const setPose = (patch: Record<string, number>) => store.poseDirectorItem(item.id, patch, readTime());
 	const key = item.keyframes.find((k) => k.id === keyId);
 	const missing = isMediaItem(item) && mediaPlayback.isMissing(item.mediaId);
 	const Icon = itemIcon(item);
@@ -222,7 +222,7 @@ export function ItemInspector({
 		label: "Keyframe",
 		icon: <Diamond size={15} />,
 		title: "Add keyframe at the playhead",
-		onClick: () => store.keyDirectorItem(item.id, time),
+		onClick: () => store.keyDirectorItem(item.id, readTime()),
 	};
 
 	const replaceTile: ActionTileItem = {
@@ -420,7 +420,7 @@ export function ItemInspector({
 			{item.kind === "light" && (
 				<LightCards
 					item={item}
-					pose={evaluateItemPose(item, time)}
+					pose={evaluateItemPose(item, readTime())}
 					change={change}
 					setPose={setPose}
 				/>
@@ -429,18 +429,19 @@ export function ItemInspector({
 			{item.kind === "text" && <TextCard item={item} change={change} />}
 
 			{(item.kind === "text" || item.kind === "image" || item.kind === "video") && (
-				<OverlayCard item={item} pose={evaluateItemPose(item, time)} setPose={setPose} />
+				<OverlayCard item={item} pose={evaluateItemPose(item, readTime())} setPose={setPose} />
 			)}
 
 			{item.kind === "screen" && (
-				<ScreenCard pose={evaluateItemPose(item, time)} setPose={setPose} />
+				<ScreenCard item={item} pose={evaluateItemPose(item, readTime())} setPose={setPose} />
 			)}
 
 			{item.kind === "sound" && (
 				<CollapsibleCard title="Sound" icon={<Volume2 size={12} />} defaultOpen>
 					<Slider
 						label="Volume"
-						value={evaluateItemPose(item, time).volume}
+						value={item.pose.volume}
+						liveValue={(t) => evaluateItemPose(item, t).volume}
 						min={0}
 						max={1}
 						format={percent}
@@ -503,6 +504,7 @@ function LightCards({
 				<Slider
 					label="Brightness"
 					value={pose.intensity}
+					liveValue={(t) => evaluateItemPose(item, t).intensity}
 					min={0}
 					max={4}
 					step={0.05}
@@ -562,6 +564,7 @@ function LightCards({
 				<AxisGroup
 					label="Position"
 					values={[pose.x, pose.y, pose.z]}
+					liveValues={(t) => { const p = evaluateItemPose(item, t); return [p.x, p.y, p.z]; }}
 					step={0.1}
 					decimals={2}
 					onChange={(i, v) => setPose({ [posAxes[i]]: v })}
@@ -570,6 +573,7 @@ function LightCards({
 					<AxisGroup
 						label="Points at"
 						values={[pose.tx, pose.ty, pose.tz]}
+						liveValues={(t) => { const p = evaluateItemPose(item, t); return [p.tx, p.ty, p.tz]; }}
 						step={0.1}
 						decimals={2}
 						onChange={(i, v) => setPose({ [targetAxes[i]]: v })}
@@ -679,6 +683,7 @@ function OverlayCard({
 			<Slider
 				label="Size"
 				value={pose.size}
+				liveValue={(t) => evaluateItemPose(item, t).size}
 				min={1}
 				max={item.kind === "text" ? 50 : 200}
 				step={0.5}
@@ -688,6 +693,7 @@ function OverlayCard({
 			<Slider
 				label="Across"
 				value={pose.x}
+				liveValue={(t) => evaluateItemPose(item, t).x}
 				min={-50}
 				max={150}
 				step={0.5}
@@ -697,6 +703,7 @@ function OverlayCard({
 			<Slider
 				label="Down"
 				value={pose.y}
+				liveValue={(t) => evaluateItemPose(item, t).y}
 				min={-50}
 				max={150}
 				step={0.5}
@@ -706,6 +713,7 @@ function OverlayCard({
 			<Slider
 				label="Rotation"
 				value={pose.rotation}
+				liveValue={(t) => evaluateItemPose(item, t).rotation}
 				min={-180}
 				max={180}
 				step={1}
@@ -715,6 +723,7 @@ function OverlayCard({
 			<Slider
 				label="Opacity"
 				value={pose.opacity}
+				liveValue={(t) => evaluateItemPose(item, t).opacity}
 				min={0}
 				max={1}
 				format={percent}
@@ -725,9 +734,11 @@ function OverlayCard({
 }
 
 function ScreenCard({
+	item,
 	pose,
 	setPose,
 }: {
+	item: ScreenItem;
 	pose: ScreenPose;
 	setPose: (patch: Partial<ScreenPose>) => void;
 }) {
@@ -738,6 +749,7 @@ function ScreenCard({
 			<Slider
 				label="Width"
 				value={pose.size}
+				liveValue={(t) => evaluateItemPose(item, t).size}
 				min={0.2}
 				max={30}
 				step={0.1}
@@ -747,6 +759,7 @@ function ScreenCard({
 			<AxisGroup
 				label="Position"
 				values={[pose.x, pose.y, pose.z]}
+				liveValues={(t) => { const p = evaluateItemPose(item, t); return [p.x, p.y, p.z]; }}
 				step={0.1}
 				decimals={2}
 				onChange={(i, v) => setPose({ [posAxes[i]]: v })}
@@ -754,6 +767,7 @@ function ScreenCard({
 			<AxisGroup
 				label="Rotation"
 				values={[pose.rx, pose.ry, pose.rz]}
+				liveValues={(t) => { const p = evaluateItemPose(item, t); return [p.rx, p.ry, p.rz]; }}
 				step={5}
 				decimals={1}
 				suffix="°"
@@ -762,6 +776,7 @@ function ScreenCard({
 			<Slider
 				label="Opacity"
 				value={pose.opacity}
+				liveValue={(t) => evaluateItemPose(item, t).opacity}
 				min={0}
 				max={1}
 				format={percent}

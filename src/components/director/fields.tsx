@@ -1,3 +1,4 @@
+import { readTime, useTimelineClock } from "../useTimelineClock";
 import { ChevronDown, ChevronRight, MoreHorizontal } from "lucide-react";
 import {
 	type KeyboardEvent,
@@ -382,6 +383,7 @@ export function Row({ label, children }: { label: string; children: ReactNode })
 }
 
 export function Slider({
+	liveValue,
 	label,
 	value,
 	min,
@@ -396,11 +398,20 @@ export function Slider({
 	max: number;
 	step?: number;
 	format?: (v: number) => string;
+	liveValue?: (time: number) => number;
 	onChange: (v: number) => void;
 }) {
+	const input = useRef<HTMLInputElement>(null);
+	const output = useRef<HTMLSpanElement>(null);
+	useTimelineClock(liveValue ? (time) => {
+		const v = liveValue(time);
+		if (input.current) input.current.value = String(v);
+		if (output.current) output.current.textContent = format(v);
+	} : null);
 	return (
 		<Row label={label}>
 			<input
+				ref={input}
 				type="range"
 				min={min}
 				max={max}
@@ -409,7 +420,7 @@ export function Slider({
 				onChange={(e) => onChange(Number(e.target.value))}
 				className="enikk-range min-w-0 flex-1"
 			/>
-			<span className="enikk-mono w-[42px] flex-none text-right text-[11px] text-[var(--text)]">
+			<span ref={output} className="enikk-mono w-[42px] flex-none text-right text-[11px] text-[var(--text)]">
 				{format(value)}
 			</span>
 		</Row>
@@ -417,6 +428,7 @@ export function Slider({
 }
 
 interface NumberFieldProps {
+	liveValue?: (time: number) => number;
 	label: string;
 	value: number;
 	step?: number;
@@ -434,6 +446,7 @@ interface NumberFieldProps {
  * land on the new time.
  */
 function NumberField({
+	liveValue,
 	label,
 	value,
 	step = 0.1,
@@ -445,6 +458,10 @@ function NumberField({
 	onChange,
 }: NumberFieldProps) {
 	const [draft, setDraft] = useState<string | null>(null);
+	const input = useRef<HTMLInputElement>(null);
+	useTimelineClock(liveValue && draft === null ? (time) => {
+		if (input.current) input.current.value = formatNumber(liveValue(time), decimals);
+	} : null);
 
 	const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
 		if (e.key === "Enter") {
@@ -455,7 +472,7 @@ function NumberField({
 		} else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
 			e.preventDefault();
 			const delta = step * (e.shiftKey ? 10 : 1) * (e.key === "ArrowUp" ? 1 : -1);
-			const next = clampValue(Number((value + delta).toFixed(Math.max(decimals, 3))), min, max);
+			const next = clampValue(Number(((liveValue?.(readTime()) ?? value) + delta).toFixed(Math.max(decimals, 3))), min, max);
 			onChange(next);
 			setDraft(null);
 		}
@@ -465,6 +482,7 @@ function NumberField({
 		<>
 			<input
 				type="text"
+				ref={input}
 				inputMode="decimal"
 				aria-label={label}
 				title={label}
@@ -509,6 +527,7 @@ const AXIS_META = [
 
 /** 3-column X / Y / Z axis group modeled after the reference panel, fitting comfortably in 344 px. */
 export function AxisGroup({
+	liveValues,
 	label,
 	values,
 	step = 0.1,
@@ -520,6 +539,7 @@ export function AxisGroup({
 }: {
 	label: string;
 	values: Vec3;
+	liveValues?: (time: number) => Vec3;
 	step?: number;
 	decimals?: number;
 	suffix?: string;
@@ -553,6 +573,7 @@ export function AxisGroup({
 							<NumberField
 								label={`${label} ${axis.key}`}
 								value={values[i]}
+								liveValue={liveValues && ((time) => liveValues(time)[i])}
 								step={step}
 								decimals={decimals}
 								suffix={suffix}
