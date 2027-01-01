@@ -1,0 +1,35 @@
+src/services/mobileQuickActions.ts
+  s_30285456c4e5e1::t_f4eb1caba18e90 1-163
+src/hooks/useIsMobileViewport.ts
+  s_30285456c4e5e1::t_f4eb1caba18e90 1-29
+src/store/useStudioStore.ts
+  s_30285456c4e5e1::t_f4eb1caba18e90 2,42,73,95-102,438-439,493,669,900-929
+  s_30285456c4e5e1::t_0daf50e7b8d678 335-339,2146
+  s_30285456c4e5e1::t_dd5931db9d1b4b 930
+src/types/studio.ts
+  s_30285456c4e5e1::t_f4eb1caba18e90 4-5
+src/components/ExportModal.tsx
+  s_30285456c4e5e1::t_4f0a4f88947399 78,87,102,131,167,185
+src/components/MusicPanel.tsx
+  s_30285456c4e5e1::t_6b3e4a2566ea86 168,177,179,188,332,348,361,379
+src/components/ScenePackageModal.tsx
+  s_30285456c4e5e1::t_9ef6e2211c3421 518,535,547,566,581,602,897,1016,1067,1242
+src/index.css
+  s_30285456c4e5e1::t_82b120def374de 3
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3886eae3f67036f56819511e676374ee32cc6ebb",
+  "prompts": {},
+  "sessions": {
+    "s_30285456c4e5e1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6cd7d682-71a4-4691-977a-7e92064de16b",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    }
+  }
+}
