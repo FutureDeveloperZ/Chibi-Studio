@@ -1,40 +1,26 @@
 import {
-	Box,
 	Download,
 	HelpCircle,
-	Image,
 	Loader2,
 	Moon,
 	Music,
-	Music2,
 	Package,
 	PanelLeft,
 	PanelRight,
-	Play,
 	Plus,
 	RefreshCw,
+	Smartphone,
 	Sparkles,
 	Sun,
-	Users,
-	UserSquare2,
 	X,
 } from "lucide-react";
+import { useIsMobileViewport } from "../hooks/useIsMobileViewport";
 import { fetchNkasCatalog } from "../services/nkasCatalog";
 import { useAudioStore } from "../store/useAudioStore";
 import { useExportStore } from "../store/useExportStore";
 import { useMotionStudioStore } from "../store/useMotionStudioStore";
 import { useScenePackageStore } from "../store/useScenePackageStore";
 import { useStudioStore } from "../store/useStudioStore";
-import type { LeftMode } from "../types/studio";
-
-const MODE_ITEMS: { mode: LeftMode; label: string; Icon: typeof Users }[] = [
-	{ mode: "characters", label: "Characters", Icon: UserSquare2 },
-	{ mode: "motions", label: "Motions", Icon: Play },
-	{ mode: "dances", label: "Dances", Icon: Music2 },
-	{ mode: "lineup", label: "Squad", Icon: Users },
-	{ mode: "props", label: "Props", Icon: Box },
-	{ mode: "gallery", label: "Stages", Icon: Image },
-];
 
 export function TopBar() {
 	const theme = useStudioStore((s) => s.theme);
@@ -49,12 +35,13 @@ export function TopBar() {
 	const activeId = useStudioStore((s) => s.activeId);
 
 	const toggleTheme = useStudioStore((s) => s.toggleTheme);
-	const setLeftMode = useStudioStore((s) => s.setLeftMode);
 	const setLeftOpen = useStudioStore((s) => s.setLeftOpen);
 	const setRightOpen = useStudioStore((s) => s.setRightOpen);
 	const setWiden = useStudioStore((s) => s.setWiden);
 	const setGuideOpen = useStudioStore((s) => s.setGuideOpen);
 	const setMusicOpen = useStudioStore((s) => s.setMusicOpen);
+	const setMobileMode = useStudioStore((s) => s.setMobileMode);
+	const isMobile = useIsMobileViewport();
 	const setActiveId = useStudioStore((s) => s.setActiveId);
 	const addSlot = useStudioStore((s) => s.addSlot);
 	const removeSlot = useStudioStore((s) => s.removeSlot);
@@ -80,11 +67,6 @@ export function TopBar() {
 				.getState()
 				.setCatalogError(err instanceof Error ? err.message : "Failed to load NKAS catalog");
 		}
-	};
-
-	const handleModeSelect = (mode: LeftMode) => {
-		if (ui.widen) setWiden(false);
-		setLeftMode(mode);
 	};
 
 	const handleExportClick = () => {
@@ -162,33 +144,8 @@ export function TopBar() {
 				)}
 			</div>
 
-			{/* Center-Left: Mode Switcher Pills + Active Slot Strip */}
+			{/* Center-Left: Active Slot Strip */}
 			<div className="flex min-w-0 flex-1 items-center gap-2 overflow-x-auto py-1">
-				<nav
-					aria-label="Studio modes"
-					className="hidden items-center gap-1 rounded-[5px] border border-[var(--line)] bg-[var(--panel-subtle)] p-0.5 lg:flex"
-				>
-					{MODE_ITEMS.map(({ mode, label, Icon }) => {
-						const active = ui.left === mode && ui.leftOpen && !ui.widen;
-						return (
-							<button
-								key={mode}
-								type="button"
-								onClick={() => handleModeSelect(mode)}
-								aria-pressed={active}
-								className={`inline-flex h-7 items-center gap-1.5 rounded-[4px] px-2.5 text-[11.5px] font-bold tracking-[0.02em] transition ${
-									active
-										? "bg-[var(--accent)] text-[var(--accent-ink)]"
-										: "text-[var(--muted)] hover:bg-[var(--panel)] hover:text-[var(--text)]"
-								}`}
-							>
-								<Icon size={13} />
-								<span>{label}</span>
-							</button>
-						);
-					})}
-				</nav>
-
 				{/* Active Slot Strip (#1..#5, +, ×) */}
 				<div
 					className="flex shrink-0 items-center gap-1 rounded-[5px] border border-[var(--line)] bg-[var(--panel-subtle)] p-0.5"
@@ -245,6 +202,21 @@ export function TopBar() {
 
 			{/* Right: Tactical Controls + Primary Export CTA */}
 			<div className="home-controls shrink-0">
+				{isMobile && (
+					<button
+						type="button"
+						onClick={() => {
+							if (motionOpen) closeMotionStudio();
+							setMobileMode("simple");
+						}}
+						title="Switch to Simple Mobile Mode"
+						className="mobile-topbar-simple-btn"
+					>
+						<Smartphone size={13} className="text-[var(--accent)]" />
+						<span>Simple</span>
+					</button>
+				)}
+
 				<button
 					type="button"
 					onClick={() => setMusicOpen(!ui.musicOpen)}

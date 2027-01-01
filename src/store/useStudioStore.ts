@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { isMobileViewport } from "../hooks/useIsMobileViewport";
 import { evaluateItemPose, hasDirectorContent } from "../engine/DirectorEngine";
 import { clearSpan, idleClipOf, type NewClip, placeClips, resizeClip, restingClip } from "../engine/directorClips";
 import {
@@ -38,6 +39,7 @@ import type {
 	ItemKeyframe,
 	LeftMode,
 	LocalModelEntry,
+	MobileUiMode,
 	MountedProp,
 	NkasChibiVariant,
 	PartSwapConfig,
@@ -68,6 +70,7 @@ import type {
 const THEME_KEY = "enikk-site-theme";
 const FAVORITES_KEY = "enikk-chibi-favorites";
 const RECENTS_KEY = "enikk-chibi-recents";
+export const MOBILE_UI_MODE_STORAGE_KEY = "enikk-mobile-ui-mode";
 
 export const BODY_REGIONS: BodyRegion[] = [
 	"head",
@@ -86,6 +89,14 @@ function loadStoredTheme(): SiteTheme {
 		return localStorage.getItem(THEME_KEY) === "light" ? "light" : "black";
 	} catch {
 		return "black";
+	}
+}
+
+export function loadStoredMobileMode(): MobileUiMode {
+	try {
+		return localStorage.getItem(MOBILE_UI_MODE_STORAGE_KEY) === "advanced" ? "advanced" : "simple";
+	} catch {
+		return "simple";
 	}
 }
 
@@ -321,6 +332,11 @@ function withCues(
 	return { director: { ...s.director, danceCues } };
 }
 
+/** Scenes are saved with the Director drawer as it was, but simple mode has no way to close it. */
+function closedInSimpleMode(ui: StudioStore["ui"], director: DirectorState): DirectorState {
+	return ui.mobileMode === "simple" && isMobileViewport() ? { ...director, drawerOpen: false } : director;
+}
+
 /** A Director scene is a finished shot with its own stage; a character is mostly cut out for use elsewhere. */
 function subjectOf(director: DirectorState): ExportSubject {
 	return director.drawerOpen || hasDirectorContent(director) ? "director" : "character";
@@ -419,6 +435,8 @@ export interface StudioStore {
 		guideOpen: boolean;
 		musicOpen: boolean;
 		widen: boolean;
+		/** Only matters on small screens; desktop ignores it. */
+		mobileMode: MobileUiMode;
 		actorFilters: ActorFilters;
 		searchTrigger: number;
 	};
@@ -472,6 +490,7 @@ export interface StudioStore {
 	setGuideOpen: (open: boolean) => void;
 	setMusicOpen: (open: boolean) => void;
 	setWiden: (widen: boolean) => void;
+	setMobileMode: (mode: MobileUiMode) => void;
 	setActorFilters: (patch: Partial<ActorFilters>) => void;
 	resetActorFilters: () => void;
 	triggerSearchFocus: () => void;
@@ -647,6 +666,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 		guideOpen: false,
 		musicOpen: false,
 		widen: false,
+		mobileMode: loadStoredMobileMode(),
 		actorFilters: {
 			manufacturers: [],
 			weapons: [],
@@ -876,6 +896,37 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 	setGuideOpen: (guideOpen) => set((s) => ({ ui: { ...s.ui, guideOpen } })),
 	setMusicOpen: (musicOpen) => set((s) => ({ ui: { ...s.ui, musicOpen } })),
 	setWiden: (widen) => set((s) => ({ ui: { ...s.ui, widen } })),
+
+	setMobileMode: (mobileMode) => {
+		try {
+			localStorage.setItem(MOBILE_UI_MODE_STORAGE_KEY, mobileMode);
+		} catch {
+			// ignore
+		}
+		if (mobileMode === "advanced") {
+			set((s) => ({ ui: { ...s.ui, mobileMode, leftOpen: false, rightOpen: false } }));
+			return;
+		}
+		// Simple mode has no controls to leave any of these, so they can't stay on.
+		if (get().director.drawerOpen) get().setDirectorDrawerOpen(false);
+		set((s) => ({
+			ui: {
+				...s.ui,
+				mobileMode,
+				leftOpen: false,
+				rightOpen: false,
+				widen: false,
+				skeleton: false,
+				gizmo: "off",
+				pickupMode: false,
+				walkDrawMode: false,
+				flyMode: false,
+			},
+			tetherCameraId: null,
+			// Moving the view while looking through a scene camera would move that camera.
+			cameraView: s.cameraView.kind === "camera" ? { kind: "live" } : s.cameraView,
+		}));
+	},
 
 	setActorFilters: (patch) =>
 		set((s) => ({
@@ -2092,7 +2143,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 				...scene.timeline,
 				seekRevision: s.timeline.seekRevision + 1,
 			},
-			director: restoreDirector(scene.director),
+			director: closedInSimpleMode(s.ui, restoreDirector(scene.director)),
 			directorSelection: null,
 			cameraView: { kind: "live" },
 		}));

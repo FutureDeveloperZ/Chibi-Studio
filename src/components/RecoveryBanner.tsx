@@ -7,9 +7,10 @@ import { formatRelativeTime } from "./AutosaveModal";
 
 interface RecoveryBannerProps {
 	onOpenHistory: () => void;
+	placement?: "bottom" | "top";
 }
 
-export function RecoveryBanner({ onOpenHistory }: RecoveryBannerProps) {
+export function RecoveryBanner({ onOpenHistory, placement = "bottom" }: RecoveryBannerProps) {
 	const candidate = useAutosaveStore((s) => s.recoveryCandidate);
 	const openedWithShareUrl = useAutosaveStore((s) => s.openedWithShareUrl);
 	const restoring = useAutosaveStore((s) => s.restoring);
@@ -54,7 +55,11 @@ export function RecoveryBanner({ onOpenHistory }: RecoveryBannerProps) {
 			role="status"
 			aria-live="polite"
 			style={{ animation: "notice-arrive 200ms ease-out" }}
-			className="fixed bottom-11 left-1/2 -translate-x-1/2 z-40 w-[min(560px,calc(100%-24px))] rounded-[7px] border border-[var(--cyan)]/60 bg-[var(--panel-glass)] backdrop-blur-md shadow-[var(--shadow-panel)] p-3 flex items-center gap-3"
+			className={`fixed left-1/2 -translate-x-1/2 z-40 w-[min(560px,calc(100%-24px))] rounded-[7px] border border-[var(--cyan)]/60 bg-[var(--panel-glass)] backdrop-blur-md shadow-[var(--shadow-panel)] p-3 flex items-center gap-3 ${
+				placement === "top"
+					? "top-[calc(62px+env(safe-area-inset-top,0px))]"
+					: "bottom-11"
+			}`}
 		>
 			{thumbUrl ? (
 				<img

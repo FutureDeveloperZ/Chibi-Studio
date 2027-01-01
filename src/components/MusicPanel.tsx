@@ -165,7 +165,7 @@ export function MusicPanel() {
 	return (
 		<dialog
 				ref={dialogRef}
-				className="!w-[min(760px,calc(100%-24px))] !max-h-[min(88vh,760px)]"
+				className="!w-[min(760px,calc(100%-24px))] !max-h-[min(88vh,760px)] max-sm:!max-h-[calc(100dvh-24px)]"
 				onClick={(e) => dismissDialogOnBackdrop(e)}
 				onCancel={cancelDialogWithMotion}
 				onClose={() => {
@@ -174,9 +174,9 @@ export function MusicPanel() {
 					}
 				}}
 			>
-				<div className="flex flex-col max-h-[min(88vh,760px)]">
+				<div className="flex flex-col max-h-[min(88vh,760px)] max-sm:max-h-[calc(100dvh-26px)] max-sm:[overflow-wrap:anywhere] max-sm:overflow-y-auto">
 					{/* Enikk Blue Masthead */}
-					<div className="enikk-masthead shrink-0">
+					<div className="enikk-masthead shrink-0 max-sm:sticky max-sm:top-0 max-sm:z-10">
 						<div className="flex items-center gap-2.5">
 							<Music2 className="w-4 h-4 text-white/90" />
 							<h2>NKAS JUKEBOX // AUDIO MIXER</h2>
@@ -185,7 +185,7 @@ export function MusicPanel() {
 							type="button"
 							onClick={handleClose}
 							aria-label="Close Jukebox"
-							className="w-8 h-8 grid place-items-center rounded bg-black/25 hover:bg-black/45 text-white border border-white/25 transition-colors"
+							className="w-8 h-8 max-sm:!size-11 max-sm:shrink-0 grid place-items-center rounded bg-black/25 hover:bg-black/45 text-white border border-white/25 transition-colors"
 						>
 							<X className="w-4 h-4" />
 						</button>
@@ -329,7 +329,7 @@ export function MusicPanel() {
 								</span>
 								<input
 									type="range"
-									className="enikk-range flex-1"
+									className="enikk-range flex-1 max-sm:min-w-0"
 									min={0}
 									max={Math.max(1, duration || activeTrack?.playTime || 1)}
 									step={0.1}
@@ -345,7 +345,7 @@ export function MusicPanel() {
 						</div>
 
 						{/* Search & Album Filter */}
-						<div className="grid sm:grid-cols-[1fr_220px] gap-2">
+						<div className="grid max-sm:grid-cols-1 sm:grid-cols-[1fr_220px] gap-2">
 							<div className="relative">
 								<Search className="w-3.5 h-3.5 text-[var(--muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
 								<input
@@ -358,7 +358,7 @@ export function MusicPanel() {
 							</div>
 
 							<select
-								className="enikk-select !min-h-[32px] !py-1 !text-[12.5px]"
+								className="enikk-select max-sm:min-w-0 !min-h-[32px] !py-1 !text-[12.5px]"
 								aria-label="Filter by album"
 								value={selectedAlbumId}
 								onChange={(e) => setSelectedAlbumId(e.target.value)}
@@ -376,7 +376,7 @@ export function MusicPanel() {
 					</div>
 
 					{/* Track Browser Body */}
-					<div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-1.5">
+					<div className="flex-1 min-h-0 overflow-y-auto max-sm:flex-none max-sm:overflow-visible p-3 flex flex-col gap-1.5">
 						{status === "loading" && (
 							<div className="py-12 flex flex-col items-center justify-center gap-2 text-[var(--muted)]">
 								<Loader2 className="w-6 h-6 animate-spin text-[var(--cyan)]" />

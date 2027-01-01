@@ -515,7 +515,7 @@ export function ScenePackageModal() {
 	return (
 		<dialog
 			ref={dialogRef}
-			className="!w-[min(840px,calc(100%-24px))] !max-h-[min(90vh,780px)]"
+			className="!w-[min(840px,calc(100%-24px))] !max-h-[min(90vh,780px)] max-sm:!max-h-[calc(100dvh-24px)]"
 			onClick={(e) => {
 				if (!saving && !importing) dismissDialogOnBackdrop(e);
 			}}
@@ -532,7 +532,7 @@ export function ScenePackageModal() {
 				}
 			}}
 		>
-			<div className="flex flex-col max-h-[min(90vh,780px)]">
+			<div className="flex flex-col max-h-[min(90vh,780px)] max-sm:max-h-[calc(100dvh-26px)] max-sm:[overflow-wrap:anywhere]">
 				{/* Enikk Masthead */}
 				<div className="enikk-masthead shrink-0">
 					<div className="flex items-center gap-2.5 min-w-0">
@@ -544,7 +544,7 @@ export function ScenePackageModal() {
 						disabled={saving || importing}
 						onClick={handleClose}
 						aria-label="Close Scene Package dialog"
-						className="w-8 h-8 grid place-items-center rounded bg-black/25 hover:bg-black/45 text-white border border-white/25 transition-colors disabled:opacity-40"
+						className="w-8 h-8 max-sm:!size-11 max-sm:shrink-0 grid place-items-center rounded bg-black/25 hover:bg-black/45 text-white border border-white/25 transition-colors disabled:opacity-40"
 					>
 						<X className="w-4 h-4" />
 					</button>
@@ -563,7 +563,7 @@ export function ScenePackageModal() {
 							aria-selected={tab === "save"}
 							disabled={saving || importing}
 							onClick={() => setTab("save")}
-							className={`inline-flex h-8 items-center gap-1.5 rounded-[4px] px-3 text-[12px] font-bold transition-colors ${
+							className={`inline-flex h-8 max-sm:!px-2 items-center gap-1.5 rounded-[4px] px-3 text-[12px] font-bold transition-colors ${
 								tab === "save"
 									? "bg-[var(--accent)] text-[var(--accent-ink)]"
 									: "text-[var(--muted)] hover:bg-[var(--panel)] hover:text-[var(--text)]"
@@ -578,7 +578,7 @@ export function ScenePackageModal() {
 							aria-selected={tab === "open"}
 							disabled={saving || importing}
 							onClick={() => setTab("open")}
-							className={`inline-flex h-8 items-center gap-1.5 rounded-[4px] px-3 text-[12px] font-bold transition-colors ${
+							className={`inline-flex h-8 max-sm:!px-2 items-center gap-1.5 rounded-[4px] px-3 text-[12px] font-bold transition-colors ${
 								tab === "open"
 									? "bg-[var(--accent)] text-[var(--accent-ink)]"
 									: "text-[var(--muted)] hover:bg-[var(--panel)] hover:text-[var(--text)]"
@@ -599,7 +599,7 @@ export function ScenePackageModal() {
 				{/* ─── SAVE TAB ─────────────────────────────────────────── */}
 				{tab === "save" && (
 					<>
-						<div className="flex-1 min-h-0 overflow-y-auto p-4 grid md:grid-cols-[290px_1fr] gap-4">
+						<div className="flex-1 min-h-0 overflow-y-auto p-4 grid max-sm:grid-cols-1 md:grid-cols-[290px_1fr] gap-4">
 							{/* Left Column: Snapshot + Name + Notes */}
 							<div className="flex flex-col gap-3">
 								{/* Viewport Snapshot */}
@@ -894,7 +894,7 @@ export function ScenePackageModal() {
 								)}
 							</div>
 
-							<div className="flex items-center gap-2 shrink-0">
+							<div className="flex items-center gap-2 shrink-0 max-sm:flex-wrap max-sm:max-w-full">
 								<button
 									type="button"
 									disabled={saving}
@@ -1013,7 +1013,7 @@ export function ScenePackageModal() {
 
 							{/* Inspected Scene Preview */}
 							{inspection && !inspecting && (
-								<div className="grid md:grid-cols-[290px_1fr] gap-4">
+								<div className="grid max-sm:grid-cols-1 md:grid-cols-[290px_1fr] gap-4">
 									{/* Left: Preview Card */}
 									<div className="flex flex-col gap-3">
 										<div className="enikk-subcard overflow-hidden flex flex-col">
@@ -1064,7 +1064,7 @@ export function ScenePackageModal() {
 										<span className="diamond-heading">Scene Contents</span>
 
 										{/* Quick Stat Strip */}
-										<div className="grid grid-cols-3 gap-2">
+										<div className="grid grid-cols-3 max-sm:grid-cols-1 gap-2">
 											<div className="enikk-subcard px-2.5 py-2 flex items-center gap-2">
 												<Users className="w-3.5 h-3.5 text-[var(--cyan)] shrink-0" />
 												<div className="min-w-0">
@@ -1239,7 +1239,7 @@ export function ScenePackageModal() {
 								)}
 							</div>
 
-							<div className="flex items-center gap-2 shrink-0">
+							<div className="flex items-center gap-2 shrink-0 max-sm:flex-wrap max-sm:max-w-full">
 								<button
 									type="button"
 									disabled={importing}

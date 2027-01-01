@@ -5,6 +5,7 @@ import { ExportModal } from "./components/ExportModal";
 import { FooterBar } from "./components/FooterBar";
 import { GuideModal } from "./components/GuideModal";
 import { LeftDrawer } from "./components/LeftDrawer";
+import { MobileSimpleShell } from "./components/mobile/MobileSimpleShell";
 import { MotionDopeSheet } from "./components/motion/MotionDopeSheet";
 import { MotionTopBar } from "./components/motion/MotionTopBar";
 import { PoseInspector } from "./components/motion/PoseInspector";
@@ -16,6 +17,7 @@ import { ScenePackageModal } from "./components/ScenePackageModal";
 import { TimelineDock } from "./components/TimelineDock";
 import { TopBar } from "./components/TopBar";
 import { Viewport3D } from "./components/Viewport3D";
+import { useIsMobileViewport } from "./hooks/useIsMobileViewport";
 import {
 	addCameraFromView,
 	addCharacter,
@@ -58,6 +60,8 @@ const ADD_SHORTCUTS: Record<string, () => void> = {
 export function App() {
 	const theme = useStudioStore((s) => s.theme);
 	const ui = useStudioStore((s) => s.ui);
+	const isMobile = useIsMobileViewport();
+	const showMobileSimple = isMobile && ui.mobileMode === "simple";
 	const directorOpen = useStudioStore((s) => s.director.drawerOpen);
 	const motionOpen = useMotionStudioStore((s) => s.open);
 	const stageBackground = useStudioStore((s) => s.stage.background);
@@ -457,30 +461,39 @@ export function App() {
 			/>
 
 			<div className="studio-shell">
-				<TopBar />
-				{motionOpen && <MotionTopBar />}
+				{!showMobileSimple && <TopBar />}
+				{!showMobileSimple && motionOpen && <MotionTopBar />}
 
-				<main className="studio-workspace">
-					{!ui.widen && !motionOpen && <LeftDrawer />}
+				<main className={showMobileSimple ? "mobile-simple-shell" : "studio-workspace"}>
+					{!showMobileSimple && !ui.widen && !motionOpen && <LeftDrawer />}
 
 					<div
-						className={`studio-stage-col ${
+						className={`${showMobileSimple ? "mobile-simple-stage" : "studio-stage-col"} ${
 							stageBackground === "transparent" ? "is-transparent-bg" : ""
 						}`}
 					>
-						<Viewport3D />
-						{motionOpen && <ReferenceVideoOverlay />}
-						{motionOpen ? <MotionDopeSheet /> : !directorOpen && <TimelineDock />}
+						<Viewport3D hideToolbar={showMobileSimple} />
+						{!showMobileSimple && motionOpen && <ReferenceVideoOverlay />}
+						{!showMobileSimple &&
+							(motionOpen ? <MotionDopeSheet /> : !directorOpen && <TimelineDock />)}
 					</div>
 
-					{motionOpen ? <PoseInspector /> : !ui.widen && ui.rightOpen && <RightInspector />}
+					{showMobileSimple && (
+						<MobileSimpleShell onOpenAutosave={() => setAutosaveOpen(true)} />
+					)}
+
+					{!showMobileSimple &&
+						(motionOpen ? <PoseInspector /> : !ui.widen && ui.rightOpen && <RightInspector />)}
 				</main>
 
-				{!motionOpen && directorOpen && <DirectorTimeline />}
+				{!showMobileSimple && !motionOpen && directorOpen && <DirectorTimeline />}
 
-				<FooterBar onOpenAutosave={() => setAutosaveOpen(true)} />
+				{!showMobileSimple && <FooterBar onOpenAutosave={() => setAutosaveOpen(true)} />}
 
-				<RecoveryBanner onOpenHistory={() => setAutosaveOpen(true)} />
+				<RecoveryBanner
+					placement={showMobileSimple ? "top" : "bottom"}
+					onOpenHistory={() => setAutosaveOpen(true)}
+				/>
 				<AutosaveModal open={autosaveOpen} onClose={() => setAutosaveOpen(false)} />
 				<ExportModal />
 				<ScenePackageModal />

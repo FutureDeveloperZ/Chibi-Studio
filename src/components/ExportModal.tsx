@@ -75,7 +75,7 @@ export function ExportModal() {
 
 			<dialog
 				ref={dialogRef}
-				className="!w-[min(640px,calc(100%-24px))] !max-h-[min(88vh,740px)]"
+				className="!w-[min(640px,calc(100%-24px))] !max-h-[min(88vh,740px)] max-sm:!max-h-[calc(100dvh-24px)]"
 				onClick={(e) => dismissDialogOnBackdrop(e)}
 				onCancel={cancelDialogWithMotion}
 				onClose={() => {
@@ -84,7 +84,7 @@ export function ExportModal() {
 					}
 				}}
 			>
-				<div className="flex flex-col max-h-[min(88vh,740px)]">
+				<div className="flex flex-col max-h-[min(88vh,740px)] max-sm:max-h-[calc(100dvh-26px)] max-sm:[overflow-wrap:anywhere]">
 					{/* Enikk Blue Masthead */}
 					<div className="enikk-masthead shrink-0">
 						<div className="flex items-center gap-2.5">
@@ -99,7 +99,7 @@ export function ExportModal() {
 							type="button"
 							onClick={handleClose}
 							aria-label="Close export modal"
-							className="w-8 h-8 grid place-items-center rounded bg-black/25 hover:bg-black/45 text-white border border-white/25 transition-colors"
+							className="w-8 h-8 max-sm:!size-11 max-sm:shrink-0 grid place-items-center rounded bg-black/25 hover:bg-black/45 text-white border border-white/25 transition-colors"
 						>
 							<X className="w-4 h-4" />
 						</button>
@@ -128,7 +128,7 @@ export function ExportModal() {
 									/>
 								</div>
 
-								<div className="flex items-center justify-between text-[12px] text-[var(--muted)] enikk-mono">
+								<div className="flex max-sm:flex-wrap items-center justify-between text-[12px] text-[var(--muted)] enikk-mono">
 									<span>
 										{format === "wav"
 											? "Mixing audio"
@@ -164,7 +164,7 @@ export function ExportModal() {
 										</p>
 									</div>
 								</div>
-								<div className="flex justify-end gap-2">
+								<div className="flex max-sm:flex-wrap justify-end gap-2">
 									<button type="button" onClick={handleChangeOptions} className="enikk-btn">
 										<SlidersHorizontal className="w-3.5 h-3.5" />
 										Change options
@@ -182,7 +182,7 @@ export function ExportModal() {
 								<span className="text-[13px] font-bold text-[var(--muted)]">
 									{phase || "Export cancelled."}
 								</span>
-								<div className="flex items-center gap-2">
+								<div className="flex max-sm:flex-wrap items-center gap-2">
 									<button
 										type="button"
 										onClick={handleChangeOptions}

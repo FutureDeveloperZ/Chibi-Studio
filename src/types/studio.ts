@@ -1,6 +1,8 @@
 export type SiteTheme = "black" | "light";
 export type LeftMode = "characters" | "motions" | "dances" | "lineup" | "props" | "gallery";
 export type RightTab = "adjust" | "stage" | "export";
+/** Which interface small screens get. Desktop always shows the full studio. */
+export type MobileUiMode = "simple" | "advanced";
 export type GizmoMode = "off" | "move" | "rotate" | "scale";
 export type CameraPreset =
 	| "front"

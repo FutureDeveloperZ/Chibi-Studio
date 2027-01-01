@@ -31,7 +31,7 @@ function formatMB(bytes: number): string {
 	return (Math.max(0, bytes) / (1024 * 1024)).toFixed(1);
 }
 
-export function Viewport3D() {
+export function Viewport3D({ hideToolbar = false }: { hideToolbar?: boolean } = {}) {
 	const canvasHostRef = useRef<HTMLDivElement | null>(null);
 	const rootRef = useRef<HTMLDivElement | null>(null);
 	const dragDepthRef = useRef(0);
@@ -79,7 +79,7 @@ export function Viewport3D() {
 	}, [storeNotice]);
 
 	useEffect(() => {
-		if (!walkDrawMode && !tetherCameraId) return;
+		if (hideToolbar || (!walkDrawMode && !tetherCameraId)) return;
 		const root = rootRef.current;
 		const toolbar = root?.querySelector<HTMLElement>('[role="toolbar"]');
 		if (!root || !toolbar) return;
@@ -93,7 +93,7 @@ export function Viewport3D() {
 		ro.observe(toolbar);
 		ro.observe(root);
 		return () => ro.disconnect();
-	}, [walkDrawMode, tetherCameraId]);
+	}, [hideToolbar, walkDrawMode, tetherCameraId]);
 
 	useEffect(() => {
 		return () => {
@@ -110,9 +110,9 @@ export function Viewport3D() {
 		const manager = new SceneManager(el);
 
 		const syncViewport = () => {
-			const rect = el.getBoundingClientRect();
-			const width = Math.max(1, Math.round(rect.width));
-			const height = Math.max(1, Math.round(rect.height));
+			// Match SceneManager.resize even during dynamic viewport changes.
+			const width = Math.max(1, el.clientWidth);
+			const height = Math.max(1, el.clientHeight);
 			const dpr = Math.min(window.devicePixelRatio || 1, 2);
 			useStudioStore.getState().setViewport({ width, height, dpr });
 		};
@@ -335,10 +335,10 @@ export function Viewport3D() {
 			onDrop={handleDrop}
 		>
 			{/* WebGL Canvas Host */}
-			<div ref={canvasHostRef} className="absolute inset-0 h-full w-full" />
+			<div ref={canvasHostRef} className="absolute inset-0 h-full w-full touch-none" />
 
 			{/* Floating Top Viewport Toolbar */}
-			<ViewportToolbar />
+			{!hideToolbar && <ViewportToolbar />}
 
 			<OverlayLayer />
 
@@ -366,7 +366,7 @@ export function Viewport3D() {
 			{/* Mode Banners (Walk Path / Camera Tether) */}
 			{(walkDrawMode || tetherCameraId) && (
 				<div
-					style={{ top: `${bannerTop}px` }}
+					style={{ top: `${hideToolbar ? 8 : bannerTop}px` }}
 					className="pointer-events-none absolute left-1/2 z-10 flex max-w-[92%] -translate-x-1/2 flex-col items-center gap-1.5"
 				>
 					{walkDrawMode && (
@@ -410,7 +410,9 @@ export function Viewport3D() {
 			{dropNotice && (
 				<div
 					role="status"
-					className={`pointer-events-none absolute bottom-14 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-[5px] border px-3 py-1.5 text-[12px] font-bold shadow-[0_10px_28px_rgb(0_0_0/50%)] backdrop-blur-md ${
+					className={`pointer-events-none absolute ${
+						hideToolbar ? "top-16" : "bottom-14"
+					} left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-[5px] border px-3 py-1.5 text-[12px] font-bold shadow-[0_10px_28px_rgb(0_0_0/50%)] backdrop-blur-md ${
 						dropNotice.kind === "error"
 							? "border-[var(--danger)] bg-[#260c13]/92 text-[#fda4af]"
 							: "border-[var(--cyan)] bg-[#0b1924]/92 text-[#bae6fd]"
@@ -421,8 +423,32 @@ export function Viewport3D() {
 				</div>
 			)}
 
+			{/* Compact loading/error pill in Mobile Simple Mode */}
+			{hideToolbar && activeSlot && (activeRuntime?.status === "loading" || activeRuntime?.status === "error") && (
+				<div
+					role="status"
+					className={`pointer-events-none absolute top-[calc(62px+env(safe-area-inset-top,0px))] left-1/2 z-20 flex max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-2 rounded-[8px] border px-3 py-1.5 text-[11.5px] font-bold shadow-[0_8px_24px_rgb(0_0_0/45%)] backdrop-blur-md ${
+						activeRuntime.status === "error"
+							? "border-[var(--danger)] bg-[#260c13]/92 text-[#fda4af]"
+							: "border-[var(--cyan)]/60 bg-[var(--panel-glass)] text-[var(--text)]"
+					}`}
+				>
+					{activeRuntime.status === "loading" ? (
+						<>
+							<Loader2 size={13} className="shrink-0 animate-spin text-[var(--cyan)]" />
+							<span className="truncate">Loading {actorDisplayName}… {progressPct}%</span>
+						</>
+					) : (
+						<>
+							<AlertTriangle size={13} className="shrink-0" />
+							<span className="truncate">{activeRuntime.error || "Failed to load model"}</span>
+						</>
+					)}
+				</div>
+			)}
+
 			{/* Bottom-Left Active Slot Tactical HUD + NKAS Download Progress */}
-			{activeSlot && (
+			{!hideToolbar && activeSlot && (
 				<div
 					className="nikke-info-box pointer-events-auto absolute bottom-3 left-3 z-10 w-[min(320px,calc(100%-24px))]"
 					style={infoAccentStyle}
@@ -558,25 +584,27 @@ export function Viewport3D() {
 			)}
 
 			{/* Bottom-Right Pointer & Shortcut Hint Strip */}
-			<div className="pointer-events-none absolute right-3 bottom-3 z-10 hidden items-center gap-2 rounded-[4px] border border-white/15 bg-[#0c0e12]/78 px-2.5 py-1 text-[10.5px] text-white/75 backdrop-blur-sm md:flex">
-				{walkDrawMode ? (
-					<span className="font-semibold text-[var(--cyan)]">
-						Draw path on floor · Drag nodes · Right-click delete · Esc finish
-					</span>
-				) : pickupMode ? (
-					<span className="font-semibold text-[var(--accent)]">
-						Drag character to lift · Scroll zoom · Esc exit Pick-Up
-					</span>
-				) : flyMode ? (
-					<span className="font-semibold text-[var(--cyan)]">
-						Fly Cam: WASD/Arrows move · E/Space up · Q/C down · Shift fast · Esc exit
-					</span>
-				) : (
-					<span>
-						Left orbit · Right/Middle pan · Scroll zoom · RMB+WASD / V fly · Dbl-click frame
-					</span>
-				)}
-			</div>
+			{!hideToolbar && (
+				<div className="pointer-events-none absolute right-3 bottom-3 z-10 hidden items-center gap-2 rounded-[4px] border border-white/15 bg-[#0c0e12]/78 px-2.5 py-1 text-[10.5px] text-white/75 backdrop-blur-sm md:flex">
+					{walkDrawMode ? (
+						<span className="font-semibold text-[var(--cyan)]">
+							Draw path on floor · Drag nodes · Right-click delete · Esc finish
+						</span>
+					) : pickupMode ? (
+						<span className="font-semibold text-[var(--accent)]">
+							Drag character to lift · Scroll zoom · Esc exit Pick-Up
+						</span>
+					) : flyMode ? (
+						<span className="font-semibold text-[var(--cyan)]">
+							Fly Cam: WASD/Arrows move · E/Space up · Q/C down · Shift fast · Esc exit
+						</span>
+					) : (
+						<span>
+							Left orbit · Right/Middle pan · Scroll zoom · RMB+WASD / V fly · Dbl-click frame
+						</span>
+					)}
+				</div>
+			)}
 		</div>
 	);
 }

@@ -1,0 +1,427 @@
+/* ─── Mobile-Only Simple Studio Mode (<= 900px) ─── */
+/* Desktop (> 900px) never mounts MobileSimpleShell or mobile mode toggles. */
+
+@keyframes mobile-sheet-rise {
+	from {
+		opacity: 0;
+		transform: translateY(20px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+.mobile-simple-shell {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	height: 100dvh;
+	width: 100%;
+	overflow: hidden;
+	background: var(--ink);
+	overscroll-behavior: none;
+}
+
+.mobile-simple-stage {
+	position: relative;
+	flex: 1;
+	min-height: 0;
+	width: 100%;
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	background: radial-gradient(
+		circle at 50% 42%,
+		var(--stage-grad-top) 0%,
+		var(--stage-grad-bot) 100%
+	);
+}
+
+.mobile-simple-stage.is-transparent-bg {
+	background-color: #20242a;
+	background-image:
+		linear-gradient(45deg, #2d323a 25%, transparent 25%),
+		linear-gradient(-45deg, #2d323a 25%, transparent 25%),
+		linear-gradient(45deg, transparent 75%, #2d323a 75%),
+		linear-gradient(-45deg, transparent 75%, #2d323a 75%);
+	background-size: 20px 20px;
+	background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+
+/* Floating top bar over the 3D stage */
+.mobile-simple-topbar {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	z-index: 25;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px;
+	pointer-events: none;
+}
+
+.mobile-simple-topbar > * {
+	pointer-events: auto;
+}
+
+.mobile-brand-pill {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 40px;
+	max-width: 52vw;
+	padding: 4px 10px 4px 6px;
+	border: 1px solid var(--card-border);
+	border-radius: 10px;
+	background: var(--panel-glass);
+	backdrop-filter: blur(12px);
+	-webkit-backdrop-filter: blur(12px);
+	box-shadow: 0 8px 24px rgb(0 0 0 / 22%);
+}
+
+.mobile-top-actions {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.mobile-icon-pill {
+	display: inline-grid;
+	place-items: center;
+	width: 40px;
+	height: 40px;
+	padding: 0;
+	border: 1px solid var(--card-border);
+	border-radius: 10px;
+	background: var(--panel-glass);
+	color: var(--text);
+	backdrop-filter: blur(12px);
+	-webkit-backdrop-filter: blur(12px);
+	box-shadow: 0 8px 24px rgb(0 0 0 / 22%);
+	transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.mobile-icon-pill:active {
+	transform: scale(0.96);
+}
+
+.mobile-mode-switch {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 40px;
+	padding: 0 12px;
+	border: 1px solid var(--card-border);
+	border-radius: 10px;
+	background: var(--panel-glass);
+	color: var(--text);
+	font: 700 12.5px / 1 "DIN Next LT Pro", sans-serif;
+	letter-spacing: 0.02em;
+	backdrop-filter: blur(12px);
+	-webkit-backdrop-filter: blur(12px);
+	box-shadow: 0 8px 24px rgb(0 0 0 / 22%);
+	transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.mobile-mode-switch:hover,
+.mobile-mode-switch:active {
+	border-color: var(--accent);
+	color: var(--accent);
+}
+
+/* Compact floating playback/camera pill above the bottom dock */
+.mobile-stage-controls {
+	position: absolute;
+	left: 50%;
+	bottom: calc(78px + env(safe-area-inset-bottom, 0px));
+	transform: translateX(-50%);
+	z-index: 20;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	padding: 5px 6px;
+	border: 1px solid var(--card-border);
+	border-radius: 999px;
+	background: var(--panel-glass);
+	backdrop-filter: blur(14px);
+	-webkit-backdrop-filter: blur(14px);
+	box-shadow: 0 10px 28px rgb(0 0 0 / 32%);
+}
+
+.mobile-stage-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	min-width: 40px;
+	height: 40px;
+	padding: 0 12px;
+	border: 1px solid transparent;
+	border-radius: 999px;
+	background: transparent;
+	color: var(--text);
+	font: 700 12.5px / 1 "DIN Next LT Pro", sans-serif;
+	transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.mobile-stage-btn.is-primary {
+	background: var(--accent);
+	color: var(--accent-ink);
+}
+
+.mobile-stage-btn.is-active {
+	background: var(--cyan-soft);
+	border-color: var(--cyan);
+	color: var(--cyan);
+}
+
+.mobile-stage-btn:active {
+	transform: scale(0.95);
+}
+
+/* Status toast over stage */
+.mobile-toast {
+	position: absolute;
+	left: 50%;
+	top: calc(64px + env(safe-area-inset-top, 0px));
+	transform: translateX(-50%);
+	z-index: 45;
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	max-width: calc(100vw - 28px);
+	padding: 9px 14px;
+	border: 1px solid var(--card-border);
+	border-radius: 10px;
+	background: var(--panel);
+	color: var(--text);
+	font: 700 12.5px / 1.2 "DIN Next LT Pro", sans-serif;
+	box-shadow: var(--shadow-panel);
+	animation: mobile-sheet-rise 160ms ease-out;
+}
+
+.mobile-toast.is-ok {
+	border-color: var(--ok);
+}
+
+.mobile-toast.is-error {
+	border-color: var(--danger);
+	color: var(--danger);
+}
+
+/* Bottom thumb-zone navigation dock */
+.mobile-bottom-dock {
+	position: relative;
+	z-index: 30;
+	flex: none;
+	display: grid;
+	grid-template-columns: repeat(3, minmax(0, 1fr));
+	gap: 8px;
+	padding: 8px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+	background: var(--surface);
+	border-top: 1px solid var(--line);
+}
+
+.mobile-dock-btn {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 4px;
+	min-height: 52px;
+	padding: 6px 8px;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	background: var(--panel-subtle);
+	color: var(--muted);
+	font: 700 12px / 1 "DIN Next LT Pro", sans-serif;
+	letter-spacing: 0.02em;
+	transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.mobile-dock-btn[aria-pressed="true"] {
+	border-color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+	color: var(--text);
+}
+
+.mobile-dock-btn[aria-pressed="true"] svg {
+	color: var(--accent);
+}
+
+.mobile-dock-btn:active {
+	transform: scale(0.97);
+}
+
+/* Bottom Sheet overlay */
+.mobile-sheet-backdrop {
+	position: absolute;
+	inset: 0;
+	z-index: 32;
+	background: rgb(0 0 0 / 28%);
+}
+
+.mobile-sheet {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 35;
+	display: flex;
+	flex-direction: column;
+	max-height: min(64dvh, 540px);
+	border-top: 1px solid var(--card-border);
+	border-radius: 16px 16px 0 0;
+	background: var(--panel);
+	box-shadow: 0 -18px 48px rgb(0 0 0 / 55%);
+	padding-bottom: env(safe-area-inset-bottom, 0px);
+	overflow: hidden;
+	animation: mobile-sheet-rise 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mobile-sheet-handle-row {
+	display: flex;
+	justify-content: center;
+	padding: 8px 0 2px;
+	flex: none;
+}
+
+.mobile-sheet-handle {
+	width: 36px;
+	height: 4px;
+	border-radius: 999px;
+	background: var(--card-border);
+}
+
+.mobile-sheet-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 6px 14px 10px;
+	border-bottom: 1px solid var(--line);
+	flex: none;
+}
+
+.mobile-sheet-title {
+	margin: 0;
+	font: 700 16px / 1.1 "NIKKE Inter", "DIN Next LT Pro", sans-serif;
+	letter-spacing: 0.02em;
+	color: var(--text);
+}
+
+.mobile-sheet-body {
+	flex: 1;
+	min-height: 0;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	padding: 12px 14px 16px;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+
+/* Touch-friendly segmented tabs inside sheets */
+.mobile-seg-tabs {
+	display: grid;
+	grid-auto-flow: column;
+	grid-auto-columns: 1fr;
+	gap: 4px;
+	padding: 3px;
+	border: 1px solid var(--line);
+	border-radius: 10px;
+	background: var(--panel-subtle);
+}
+
+.mobile-seg-tab {
+	min-height: 36px;
+	padding: 0 10px;
+	border: 0;
+	border-radius: 7px;
+	background: transparent;
+	color: var(--muted);
+	font: 700 12.5px / 1 "DIN Next LT Pro", sans-serif;
+	transition: background-color 140ms ease, color 140ms ease;
+}
+
+.mobile-seg-tab[aria-selected="true"] {
+	background: var(--accent);
+	color: var(--accent-ink);
+}
+
+/* Touch-friendly cards */
+.mobile-action-card {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	width: 100%;
+	min-height: 56px;
+	padding: 10px 12px;
+	border: 1px solid var(--card-border);
+	border-radius: 10px;
+	background: var(--panel-subtle);
+	color: var(--text);
+	text-align: left;
+	transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.mobile-action-card:active {
+	transform: scale(0.99);
+}
+
+.mobile-action-card.is-selected {
+	border-color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 13%, var(--panel-subtle));
+}
+
+.mobile-action-card.is-primary {
+	border-color: var(--accent);
+	background: var(--accent);
+	color: var(--accent-ink);
+}
+
+.mobile-action-card:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+/* Compact "Simple" return button shown inside Advanced TopBar ONLY on mobile */
+.mobile-topbar-simple-btn {
+	display: none;
+}
+
+@media (max-width: 900px) {
+	.mobile-topbar-simple-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		height: 32px;
+		padding: 0 9px;
+		border: 1px solid var(--accent);
+		border-radius: 5px;
+		background: color-mix(in srgb, var(--accent) 16%, var(--panel-subtle));
+		color: var(--text);
+		font: 700 11.5px / 1 "DIN Next LT Pro", sans-serif;
+		letter-spacing: 0.02em;
+		white-space: nowrap;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.mobile-sheet,
+	.mobile-toast {
+		animation: none;
+	}
+	.mobile-icon-pill:active,
+	.mobile-stage-btn:active,
+	.mobile-dock-btn:active,
+	.mobile-action-card:active {
+		transform: none;
+	}
+}
