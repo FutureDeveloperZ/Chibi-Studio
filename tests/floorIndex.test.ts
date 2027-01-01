@@ -4,7 +4,10 @@ import { FloorIndex, isWalkableMesh } from "../src/engine/FloorIndex";
 import { StageManager } from "../src/engine/StageManager";
 import type { Stage3DSettings } from "../src/types/studio";
 
-/** The brute-force `groundAt` the index replaced, kept as the reference for parity. */
+/**
+ * The brute-force `groundAt` the index replaced, kept as the reference for parity, except that
+ * slope is judged per instance (the original used the InstancedMesh's own matrix for all copies).
+ */
 function raycastGround(root: THREE.Object3D, x: number, z: number, maxY = 3.5): number | null {
 	const raycaster = new THREE.Raycaster(
 		new THREE.Vector3(x, maxY + 0.05, z),
@@ -13,12 +16,18 @@ function raycastGround(root: THREE.Object3D, x: number, z: number, maxY = 3.5): 
 		maxY + 6,
 	);
 	const normal = new THREE.Vector3();
+	const world = new THREE.Matrix4();
+	const normalMatrix = new THREE.Matrix3();
 	let best: number | null = null;
 	root.traverse((obj) => {
 		if (!(obj instanceof THREE.Mesh) || !isWalkableMesh(obj)) return;
-		const normalMatrix = new THREE.Matrix3().getNormalMatrix(obj.matrixWorld);
 		for (const hit of raycaster.intersectObject(obj, false)) {
 			if (hit.point.y > maxY + 0.02 || !hit.face) continue;
+			if (obj instanceof THREE.InstancedMesh) {
+				obj.getMatrixAt(hit.instanceId!, world);
+				world.premultiply(obj.matrixWorld);
+			} else world.copy(obj.matrixWorld);
+			normalMatrix.getNormalMatrix(world);
 			normal.copy(hit.face.normal).applyMatrix3(normalMatrix).normalize();
 			if (normal.y <= 0.7) continue;
 			if (best === null || hit.point.y > best) best = hit.point.y;
@@ -202,6 +211,56 @@ describe("FloorIndex parity with Raycaster", () => {
 		expect(expectParity(groupOf(skinned))).toBeGreaterThan(0);
 	});
 
+	test("slope is judged per instance, not by the instanced mesh", () => {
+		const plane = () => new THREE.PlaneGeometry(2, 2);
+		const lay = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
+		const at = (x: number, degrees: number) =>
+			new THREE.Matrix4()
+				.makeRotationX(THREE.MathUtils.degToRad(degrees))
+				.multiply(lay)
+				.setPosition(x, 0.5, 0);
+		// The source plane is a wall; only the instance matrices lay copies flat
+		const mesh = new THREE.InstancedMesh(plane(), solid(), 3);
+		mesh.setMatrixAt(0, at(-3, 0));
+		mesh.setMatrixAt(1, at(0, 30));
+		mesh.setMatrixAt(2, at(3, 60));
+		const index = indexOf(groupOf(mesh));
+		expect(ground(index, -3, 0)).toBeCloseTo(0.5, 6);
+		expect(ground(index, 0, 0)).toBeCloseTo(0.5, 6);
+		expect(ground(index, 3, 0)).toBeNull(); // too steep
+		expect(expectParity(groupOf(mesh))).toBeGreaterThan(0);
+
+		// Conversely, upright copies of a flat source are walls
+		const upright = new THREE.InstancedMesh(plane().applyMatrix4(lay), solid(), 1);
+		upright.setMatrixAt(0, new THREE.Matrix4().makeRotationX(THREE.MathUtils.degToRad(80)));
+		expect(indexOf(groupOf(upright)).triangleCount).toBe(0);
+	});
+
+	test("huge triangles are kept in one list instead of thousands of cells", () => {
+		const detail = new THREE.Mesh(
+			new THREE.PlaneGeometry(4, 4, 60, 60).rotateX(-Math.PI / 2),
+			solid(),
+		);
+		detail.position.y = 1;
+		const huge = new THREE.Mesh(new THREE.PlaneGeometry(100, 100).rotateX(-Math.PI / 2), solid());
+		huge.rotation.x = 0.01;
+		const root = groupOf(detail, huge);
+		const index = indexOf(root);
+		const { large, cellTris } = index as unknown as { large: number[]; cellTris: Uint32Array };
+		expect(large.length).toBe(2);
+		for (const tri of large) expect(cellTris.includes(tri)).toBe(false);
+		expect(cellTris.length).toBeLessThan(index.triangleCount * 16);
+
+		expect(ground(index, 0, 0)).toBeCloseTo(1, 5);
+		expect(ground(index, 0, 0, 0.5)).toBeCloseTo(0, 5); // under the detail mesh
+		expect(ground(index, 40, 40)).not.toBeNull(); // a cell with no triangles of its own
+		expect(expectParity(root, 55, 1000)).toBeGreaterThan(0);
+		expect(expectParity(root, 3, 500)).toBeGreaterThan(0);
+
+		index.clear();
+		expect(ground(index, 40, 40)).toBeNull();
+	});
+
 	test("skipped meshes and materials never become floor", () => {
 		const skip = (edit: (mesh: THREE.Mesh, material: THREE.Material) => void) => {
 			const mesh = floor(1);
@@ -270,6 +329,29 @@ describe("FloorIndex rebuilds", () => {
 	});
 });
 
+describe("FloorIndex failure", () => {
+	test("a failed build leaves no floor behind and is retried", () => {
+		const a = floor(1);
+		const b = floor(0);
+		const root = groupOf(a, b);
+		const index = indexOf(root);
+		expect(ground(index, 0, 0)).toBeCloseTo(1, 6);
+
+		a.position.y = 2;
+		root.updateMatrixWorld(true);
+		const original = b.getVertexPosition;
+		b.getVertexPosition = () => {
+			throw new Error("broken geometry");
+		};
+		expect(() => index.update(root)).toThrow("broken geometry");
+		expect(ground(index, 0, 0)).toBeNull();
+
+		b.getVertexPosition = original;
+		expect(index.update(root)).toBe(true);
+		expect(ground(index, 0, 0)).toBeCloseTo(2, 6);
+	});
+});
+
 describe("StageManager floor index", () => {
 	const base = {
 		activeId: "ark-concert",
@@ -327,6 +409,8 @@ describe("StageManager floor index", () => {
 
 		await manager.loadStage(null, base, scene);
 		expect(floorIndex.triangleCount).toBe(0);
+		expect((floorIndex as unknown as { sources: unknown[] }).sources).toEqual([]);
+		expect(internals(manager).stageRoot).toBeNull();
 		expect(manager.groundAt(0, 0)).toBe(0);
 	});
 });

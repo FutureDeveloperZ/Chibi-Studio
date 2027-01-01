@@ -55,6 +55,7 @@ import { mediaPlayback } from "./MediaPlayback";
 import { ModelOrbitControls } from "./ModelOrbitControls";
 import { attachOutlines, detachOutlines, updateOutlines } from "./OutlineEffect";
 import { PathDrawController, sampleWalkPath } from "./PathWalker";
+import { PerfMeter } from "./PerfMeter";
 import { PickupDragController } from "./PickupDrag";
 import { PropManager, type SlotMountHost } from "./PropManager";
 import { isSceneItem, poseFromObject, SceneItems } from "./SceneItems";
@@ -239,6 +240,8 @@ export class SceneManager {
 	private readonly tmpLightDir = new THREE.Vector3();
 	private readonly tmpMutedSet = new Set<string>();
 
+	private readonly perf: PerfMeter | null; // only with ?perf in the URL
+
 	constructor(container: HTMLElement) {
 		this.container = container;
 
@@ -254,6 +257,7 @@ export class SceneManager {
 		this.renderer.shadowMap.enabled = true;
 		this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 		this.renderer.setClearColor(0x000000, 0);
+		this.perf = PerfMeter.create(this.renderer);
 
 		const canvas = this.renderer.domElement;
 		canvas.style.display = "block";
@@ -694,6 +698,7 @@ export class SceneManager {
 			this.lastFrameMs = nowMs;
 			return;
 		}
+		this.perf?.frameStart();
 
 		const rawDt = Math.max(0, Math.min(0.05, (nowMs - this.lastFrameMs) / 1000));
 		this.lastFrameMs = nowMs;
@@ -757,7 +762,9 @@ export class SceneManager {
 		// 6. Step pickup landing physics & evaluate all rigs
 		this.pickupDrag.step(rawDt);
 		this.motionStudio.advance(rawDt);
+		this.perf?.charsStart();
 		this.evaluateAllSlots(timeSec, rawDt, wrappedOrSeeked, false);
+		this.perf?.charsEnd();
 
 		// 7. Sync gizmo & skeleton overlay
 		const latest = useStudioStore.getState();
@@ -867,7 +874,9 @@ export class SceneManager {
 		this.pathDraw.syncOverlay(activeSlot, latestAfter.ui.walkDrawMode, false);
 
 		// 9. Render
+		this.perf?.drawStart();
 		this.renderer.render(this.scene, this.camera);
+		this.perf?.frameEnd();
 	};
 
 	private rigWithLens(rig: StageSettings["cameraRig"]): StageSettings["cameraRig"] {
@@ -1738,8 +1747,11 @@ export class SceneManager {
 	): void {
 		const state = useStudioStore.getState();
 		const has3DStage = state.stage.background === "stage3d" && Boolean(state.stage.stage3d.activeId);
+		const { perf } = this;
 		const groundFn = (x: number, z: number, maxY?: number) =>
-			this.stageManager.groundAt(x, z, maxY);
+			perf
+				? perf.timeFloor(() => this.stageManager.groundAt(x, z, maxY))
+				: this.stageManager.groundAt(x, z, maxY);
 		const activeSongBpm = state.beatSync.sourceBpm ?? state.beatSync.manualBpm ?? 128;
 
 		for (const slot of state.slots) {
@@ -2452,6 +2464,7 @@ export class SceneManager {
 			this.galleryTexture = null;
 		}
 
+		this.perf?.dispose();
 		this.renderer.dispose();
 		this.renderer.domElement.remove();
 	}

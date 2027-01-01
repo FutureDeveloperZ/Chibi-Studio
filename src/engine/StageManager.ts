@@ -1504,6 +1504,8 @@ export class StageManager {
 	}
 
 	clearStage(scene?: THREE.Scene): void {
+		// First, so the index never outlives the stage: it holds references to the stage's meshes
+		this.floorIndex.clear();
 		if (this.stageRoot) {
 			this.stagePivot.remove(this.stageRoot);
 			this.disposeObject(this.stageRoot);
@@ -1519,7 +1521,6 @@ export class StageManager {
 			this.skyTexture = null;
 		}
 		this.animatedEmissives = [];
-		this.floorIndex.clear();
 		this.activePackMeta = null;
 		this.activeLibraryEntry = null;
 		this.usesBakedStageShader = false;

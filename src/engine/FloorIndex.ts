@@ -3,6 +3,8 @@ import * as THREE from "three";
 /** A floor's world-space normal must point up by more than this (~45 degrees). */
 const MIN_FLOOR_NORMAL_Y = 0.7;
 const MAX_CELLS = 1 << 18;
+/** Triangles covering more cells than this go in one list that every lookup tests. */
+const MAX_CELLS_PER_TRIANGLE = 1024;
 const FLOATS_PER_TRI = 9;
 
 /** A mesh that fed the index, with the state that would invalidate it. */
@@ -47,6 +49,8 @@ export class FloorIndex {
 	/** Triangles of cell `i` are `cellTris[cellStart[i] .. cellStart[i + 1]]`. */
 	private cellStart = new Uint32Array(1);
 	private cellTris = new Uint32Array(0);
+	/** Triangles over MAX_CELLS_PER_TRIANGLE, kept out of the grid so its memory stays small. */
+	private large: number[] = [];
 	private minX = 0;
 	private minZ = 0;
 	private maxX = 0;
@@ -79,6 +83,7 @@ export class FloorIndex {
 		this.tris = new Float32Array(0);
 		this.cellStart = new Uint32Array(1);
 		this.cellTris = new Uint32Array(0);
+		this.large = [];
 		this.cols = 0;
 		this.rows = 0;
 	}
@@ -92,12 +97,14 @@ export class FloorIndex {
 		const col = Math.min(this.cols - 1, Math.floor((x - this.minX) * this.invCell));
 		const row = Math.min(this.rows - 1, Math.floor((z - this.minZ) * this.invCell));
 		const cell = row * this.cols + col;
-		const end = this.cellStart[cell + 1];
+		const from = this.cellStart[cell];
+		const inCell = this.cellStart[cell + 1] - from;
+		const total = inCell + this.large.length;
 		const t = this.tris;
 		let best = -Infinity;
 
-		for (let i = this.cellStart[cell]; i < end; i++) {
-			const o = this.cellTris[i] * FLOATS_PER_TRI;
+		for (let i = 0; i < total; i++) {
+			const o = (i < inCell ? this.cellTris[from + i] : this.large[i - inCell]) * FLOATS_PER_TRI;
 			const ax = t[o] - x;
 			const az = t[o + 2] - z;
 			const bx = t[o + 3] - x;
@@ -122,9 +129,18 @@ export class FloorIndex {
 	}
 
 	private build(root: THREE.Object3D): void {
+		// Drop the old grid first; a failed build must leave neither it nor a partial one behind
 		this.clear();
 		this.buildCount++;
+		try {
+			this.indexMeshes(root);
+		} catch (err) {
+			this.clear();
+			throw err;
+		}
+	}
 
+	private indexMeshes(root: THREE.Object3D): void {
 		const out = new TriangleBuffer();
 		root.traverse((obj) => {
 			if (!(obj instanceof THREE.Mesh) || !isWalkableMesh(obj)) return;
@@ -156,7 +172,7 @@ export class FloorIndex {
 		this.maxX = maxX;
 		this.maxZ = maxZ;
 
-		// Aim for about one triangle per cell, then coarsen while large overlapping
+		// Aim for about one triangle per cell, then coarsen while overlapping
 		// triangles would make the cell lists disproportionately big.
 		const width = maxX - minX;
 		const depth = maxZ - minZ;
@@ -173,9 +189,10 @@ export class FloorIndex {
 			this.rows = Math.floor(depth * this.invCell) + 1;
 			let entries = 0;
 			for (let i = 0; i < this.triangleCount; i++) {
-				entries +=
+				const cells =
 					(this.cellCol(i, Math.max) - this.cellCol(i, Math.min) + 1) *
 					(this.cellRow(i, Math.max) - this.cellRow(i, Math.min) + 1);
+				entries += cells > MAX_CELLS_PER_TRIANGLE ? 1 : cells;
 			}
 			if (entries <= maxEntries || this.cols * this.rows === 1) break;
 			cellSize *= 2;
@@ -186,7 +203,7 @@ export class FloorIndex {
 		const start = new Uint32Array(this.cols * this.rows + 1);
 		this.forEachCell((cell) => {
 			start[cell]++;
-		});
+		}, this.large);
 		for (let c = 1; c < start.length; c++) start[c] += start[c - 1];
 		const items = new Uint32Array(start[start.length - 1]);
 		this.forEachCell((cell, tri) => {
@@ -208,12 +225,18 @@ export class FloorIndex {
 		return Math.min(this.rows - 1, Math.floor((z - this.minZ) * this.invCell));
 	}
 
-	private forEachCell(visit: (cell: number, tri: number) => void): void {
+	/** Visit every cell of every gridded triangle; the oversized ones are added to `large`. */
+	private forEachCell(visit: (cell: number, tri: number) => void, large?: number[]): void {
 		for (let i = 0; i < this.triangleCount; i++) {
 			const c0 = this.cellCol(i, Math.min);
 			const c1 = this.cellCol(i, Math.max);
+			const r0 = this.cellRow(i, Math.min);
 			const r1 = this.cellRow(i, Math.max);
-			for (let r = this.cellRow(i, Math.min); r <= r1; r++) {
+			if ((c1 - c0 + 1) * (r1 - r0 + 1) > MAX_CELLS_PER_TRIANGLE) {
+				large?.push(i);
+				continue;
+			}
+			for (let r = r0; r <= r1; r++) {
 				for (let c = c0; c <= c1; c++) visit(r * this.cols + c, i);
 			}
 		}
@@ -271,14 +294,15 @@ class TriangleBuffer {
 const _a = new THREE.Vector3();
 const _b = new THREE.Vector3();
 const _c = new THREE.Vector3();
-const _faceNormal = new THREE.Vector3();
-const _worldNormal = new THREE.Vector3();
+const _normal = new THREE.Vector3();
 const _matrix = new THREE.Matrix4();
 const _instanceMatrix = new THREE.Matrix4();
-const _meshNormalMatrix = new THREE.Matrix3();
-const _hitNormalMatrix = new THREE.Matrix3();
+const _normalMatrix = new THREE.Matrix3();
 
-/** Append the triangles of `mesh` that a downward Raycaster could hit and accept as floor. */
+/**
+ * Append the triangles of `mesh` that a downward ray could hit and that are flat enough to
+ * stand on. Every copy of an InstancedMesh counts, judged by its own orientation.
+ */
 function collectFloorTriangles(mesh: THREE.Mesh, out: TriangleBuffer): void {
 	const geometry = mesh.geometry;
 	const position = geometry.attributes.position;
@@ -289,24 +313,17 @@ function collectFloorTriangles(mesh: THREE.Mesh, out: TriangleBuffer): void {
 	const drawStart = Math.max(0, geometry.drawRange.start);
 	const drawEnd = Math.min(vertexCount, geometry.drawRange.start + geometry.drawRange.count);
 
-	// Inverse-transpose matrices keep a face's winding meaning under mirrored transforms
-	_meshNormalMatrix.getNormalMatrix(mesh.matrixWorld);
-
 	const addRange = (side: THREE.Side, start: number, end: number): void => {
+		// A floor faces up, so a downward ray never hits one that is only drawn from behind
+		if (side === THREE.BackSide) return;
 		for (let i = start; i + 2 < end; i += 3) {
 			mesh.getVertexPosition(index ? index.getX(i) : i, _a);
 			mesh.getVertexPosition(index ? index.getX(i + 1) : i + 1, _b);
 			mesh.getVertexPosition(index ? index.getX(i + 2) : i + 2, _c);
-			THREE.Triangle.getNormal(_a, _b, _c, _faceNormal);
-
-			// Would the ray hit this side of the face at all?
-			const facing = _worldNormal.copy(_faceNormal).applyMatrix3(_hitNormalMatrix).y;
-			if (side === THREE.FrontSide && facing <= 0) continue;
-			if (side === THREE.BackSide && facing >= 0) continue;
-			// Slope is judged by the mesh's own rotation, as it is for a raycast hit on an
-			// InstancedMesh. Not-greater-than also rejects degenerate faces.
-			_worldNormal.copy(_faceNormal).applyMatrix3(_meshNormalMatrix).normalize();
-			if (!(_worldNormal.y > MIN_FLOOR_NORMAL_Y)) continue;
+			THREE.Triangle.getNormal(_a, _b, _c, _normal);
+			_normal.applyMatrix3(_normalMatrix).normalize();
+			// Not-greater-than also rejects degenerate faces
+			if (!(_normal.y > MIN_FLOOR_NORMAL_Y)) continue;
 
 			_a.applyMatrix4(_matrix);
 			_b.applyMatrix4(_matrix);
@@ -325,7 +342,8 @@ function collectFloorTriangles(mesh: THREE.Mesh, out: TriangleBuffer): void {
 			instanced.getMatrixAt(i, _instanceMatrix);
 			_matrix.multiply(_instanceMatrix);
 		}
-		_hitNormalMatrix.getNormalMatrix(_matrix);
+		// Inverse-transpose keeps a face's winding meaning under mirrored transforms
+		_normalMatrix.getNormalMatrix(_matrix);
 
 		if (Array.isArray(material)) {
 			for (const group of geometry.groups) {
