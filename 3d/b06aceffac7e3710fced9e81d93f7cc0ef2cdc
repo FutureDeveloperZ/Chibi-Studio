@@ -1,0 +1,45 @@
+src/engine/SceneManager.ts
+  s_07ae9453d4bfb5::t_6c95899bb7d17d 69,83,178,374-382,430-432,453-459,758,765,1857-1860,1863,1867,1884,1888-1890,1970,2096-2099,2102,2297,2452
+  s_07ae9453d4bfb5::t_1b740ad208b9e7 1879-1883
+tests/motionStudioEngine.test.ts
+  s_07ae9453d4bfb5::t_8d5b08f1bd9887 8,15,57,66-67,287-305
+  s_07ae9453d4bfb5::t_6d02950c05883c 1-7,9-14,16-56,58-65,68-286,306-307
+src/engine/DanceRetargeter.ts
+  s_07ae9453d4bfb5::t_1f9a7ff881d084 47,838
+src/engine/motionStudio/PosePresets.ts
+  s_07ae9453d4bfb5::t_1f9a7ff881d084 1-135,138-139,142-160,165-227
+  s_07ae9453d4bfb5::t_1b740ad208b9e7 136-137,140-141,161-164
+src/engine/motionStudio/MotionEvaluator.ts
+  s_07ae9453d4bfb5::t_1f9a7ff881d084 1-171,174-203,216-246,248-336
+  s_07ae9453d4bfb5::t_8d5b08f1bd9887 172-173,204-215,247
+src/engine/motionStudio/MotionStudioController.ts
+  s_07ae9453d4bfb5::t_8d5b08f1bd9887 17,312
+  s_07ae9453d4bfb5::t_6c95899bb7d17d 1-16,18-63,68-311,313-475,477-486,488-501,503-532,534-589
+  s_07ae9453d4bfb5::t_ff9da5b9b2e71f 64-67,476,487,533
+  s_07ae9453d4bfb5::t_6d02950c05883c 502
+src/engine/motionStudio/BvhExporter.ts
+  s_07ae9453d4bfb5::t_1f9a7ff881d084 1-10,12-56,69,77,79-84,86-90,92-109,111-116,118-154,158-186
+  s_07ae9453d4bfb5::t_8d5b08f1bd9887 11,57-68,70-76,78,85,91,110,117,155-157
+src/components/motion/ChibiBodyMap.tsx
+  s_07ae9453d4bfb5::t_0a1fc935ceca08 1-271
+src/components/motion/ReferenceVideoOverlay.tsx
+  s_07ae9453d4bfb5::t_8030680b23b3de 1-147
+src/services/motionProjectStorage.ts
+  s_07ae9453d4bfb5::t_ea87a8ca2b6315 1-90
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "3db06aceffac7e3710fced9e81d93f7cc0ef2cdc",
+  "prompts": {},
+  "sessions": {
+    "s_07ae9453d4bfb5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "f687d708-91ba-41f1-8b0e-f79ec67e58f6",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    }
+  }
+}
