@@ -54,11 +54,19 @@ function openDb(): Promise<IDBDatabase | null> {
 				}
 			};
 			req.onsuccess = () => {
+				const db = req.result;
 				// Let a newer version of the studio in another tab upgrade the database.
-				req.result.onversionchange = () => req.result.close();
-				resolve(req.result);
+				db.onversionchange = () => {
+					db.close();
+					dbPromise = null;
+				};
+				dbPromise = Promise.resolve(db); // in case it was blocked until now
+				resolve(db);
 			};
 			req.onerror = () => resolve(null);
+			// An older studio in another tab is holding the database, and may never let go. Carry on
+			// without it; `onsuccess` still runs once that tab is closed.
+			req.onblocked = () => resolve(null);
 		} catch {
 			resolve(null);
 		}
