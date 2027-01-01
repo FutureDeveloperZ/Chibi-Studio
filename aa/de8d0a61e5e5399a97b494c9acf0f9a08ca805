@@ -1,0 +1,38 @@
+src/App.tsx
+  h_0d2b7dea709e7c 2,32,34,97-98,502-505
+src/components/AssetDownloadModal.tsx
+  h_0d2b7dea709e7c 1-487
+src/components/CastPanel.tsx
+  h_0d2b7dea709e7c 6,19,282,287-301,477-502
+src/components/ExportInspector.tsx
+  h_0d2b7dea709e7c 2
+src/components/GalleryBrowser.tsx
+  h_0d2b7dea709e7c 6,17,138-139,287-316,384-407,660-691
+src/components/RightInspector.tsx
+  h_0d2b7dea709e7c 1,13
+src/components/TopBar.tsx
+  h_0d2b7dea709e7c 2,50,329-339
+src/engine/PropManager.ts
+  h_0d2b7dea709e7c 637-640
+src/engine/SceneManager.ts
+  h_0d2b7dea709e7c 67,420-421,2406-2461
+src/engine/ShadingPipeline.ts
+  h_0d2b7dea709e7c 421-496
+src/services/assetDownload.ts
+  h_0d2b7dea709e7c 1-231
+src/store/useExportStore.ts
+  h_0d2b7dea709e7c 19-20,33,44,57
+src/types/studio.ts
+  h_0d2b7dea709e7c 804-807
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "aade8d0a61e5e5399a97b494c9acf0f9a08ca805",
+  "prompts": {},
+  "humans": {
+    "h_0d2b7dea709e7c": {
+      "author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    }
+  }
+}
