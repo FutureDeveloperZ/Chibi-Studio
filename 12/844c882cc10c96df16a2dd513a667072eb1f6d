@@ -1,0 +1,76 @@
+src/engine/StageManager.ts
+  s_6850e74a5a1fa1::t_c4fb1b7071476b 26,31-32,770-773,1391,1454-1455,1459,1463,1522
+src/components/ExportInspector.tsx
+  s_70e59db7349830::t_f4e59bc133c2f4 1,14,32
+src/engine/BodyColliders.ts
+  s_70e59db7349830::t_e396e1787e1cc1 582,591
+src/components/director/OverlayLayer.tsx
+  s_70e59db7349830::t_f4e59bc133c2f4 1-2,19,50-52,55,60-67,110,115
+src/engine/FloorIndex.ts
+  s_6850e74a5a1fa1::t_c4fb1b7071476b 1-166,168-344
+  s_6850e74a5a1fa1::t_67c5cc6d3f2092 167
+src/components/director/ObjectInspector.tsx
+  s_70e59db7349830::t_f4e59bc133c2f4 66,93,96
+src/engine/SpringBoneSolver.ts
+  s_70e59db7349830::t_e396e1787e1cc1 38-39,201,486,517-538,851,906,973,996,1048,1138
+  s_70e59db7349830::t_f4e59bc133c2f4 619,621
+src/components/export/ExportPreview.tsx
+  s_70e59db7349830::t_f4e59bc133c2f4 1,32,89,94,96-98,101-103,111-113,115-129,131-135,137-144,146-158,160-161,169-170,200,303
+  s_70e59db7349830::t_eec9379ac4e519 99-100
+  s_70e59db7349830::t_ee883001eb1a87 304-305
+src/engine/SceneManager.ts
+  s_70e59db7349830::t_e396e1787e1cc1 36,83,1002,1004,1695,1720,2156
+src/components/director/ClipInspector.tsx
+  s_70e59db7349830::t_f4e59bc133c2f4 1,56,76,83-85,121
+tests/enginePerformance.test.ts
+  s_70e59db7349830::t_f4e59bc133c2f4 1-133
+src/components/export/ExportWindow.tsx
+  s_70e59db7349830::t_f4e59bc133c2f4 1,111-115,167,202,368,390,924
+src/engine/canonicalBones.ts
+  s_70e59db7349830::t_e396e1787e1cc1 1-2,90-113,296,313-327
+  s_70e59db7349830::t_5e556b5eeb0b62 328
+tests/floorIndex.test.ts
+  s_6850e74a5a1fa1::t_67c5cc6d3f2092 1-332
+src/engine/FootIK.ts
+  s_70e59db7349830::t_e396e1787e1cc1 3,154-156
+src/components/director/AddMenu.tsx
+  s_f3892e7947269c::t_94d0b633d42cfe 24,82,196,222
+src/components/director/ItemInspector.tsx
+  s_f3892e7947269c::t_f63aadff6a64b4 1,37,186,225,423,432,436,443-444,507,567,576,686,696,706,716,726,737,741,752,762,770,779
+src/components/director/fields.tsx
+  s_f3892e7947269c::t_d3c6d53f23af6e 1,386,401,404-410,414,423,431,449,461-464,475,485,530,542,576
+src/components/useTimelineClock.ts
+  s_f3892e7947269c::t_21e6a6943a761b 1-32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "12844c882cc10c96df16a2dd513a667072eb1f6d",
+  "prompts": {},
+  "sessions": {
+    "s_6850e74a5a1fa1": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "a2fb5969-878b-4d37-8ab1-b1230ba42d9b",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    },
+    "s_70e59db7349830": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "538d2a80-5c59-4eda-9f9e-fc0f952b9aa6",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    },
+    "s_f3892e7947269c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2d279-5482-7f11-9f32-78e9bead6b1f",
+        "model": "unknown"
+      },
+      "human_author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    }
+  }
+}
