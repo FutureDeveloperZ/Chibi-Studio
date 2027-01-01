@@ -1,0 +1,27 @@
+tests/floorIndex.test.ts
+  s_d7821f0b804412::t_34363897e79a7f 7-10,19-20,26-30,214-263,332-354,412-413
+src/engine/FloorIndex.ts
+  s_d7821f0b804412::t_34363897e79a7f 6-7,52-53,86,100-102,106-107,132,135-141,143,175,192,195,206,228-229,233,235-239,297,300,302-305,317-318,323-326,345-346
+src/engine/SceneManager.ts
+  s_d7821f0b804412::t_34363897e79a7f 58,243-244,260,701,765,767,877,879,1750,1752-1754,2467
+src/engine/PerfMeter.ts
+  s_d7821f0b804412::t_34363897e79a7f 1-259
+src/engine/StageManager.ts
+  s_d7821f0b804412::t_34363897e79a7f 1507-1508
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "21571e1518a8507dbe58b42cdde740fa84b67dbe",
+  "prompts": {},
+  "sessions": {
+    "s_d7821f0b804412": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c6a25b33-1050-44f1-9a93-400b4656f6fb",
+        "model": "claude-opus-5-6"
+      },
+      "human_author": "Wolfkid200444 <32025746+Wolfkid200444@users.noreply.github.com>"
+    }
+  }
+}
