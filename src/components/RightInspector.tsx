@@ -1,4 +1,4 @@
-import { Download, SlidersHorizontal, SunMedium } from "lucide-react";
+import { Crop, SlidersHorizontal, SunMedium } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useStudioStore } from "../store/useStudioStore";
 import type { RightTab } from "../types/studio";
@@ -10,7 +10,7 @@ import { StageControls } from "./StageControls";
 const TABS: { id: RightTab; label: string; icon: typeof SlidersHorizontal }[] = [
 	{ id: "adjust", label: "Adjust", icon: SlidersHorizontal },
 	{ id: "stage", label: "Stage", icon: SunMedium },
-	{ id: "export", label: "Export", icon: Download },
+	{ id: "export", label: "Frame", icon: Crop },
 ];
 
 export function RightInspector() {

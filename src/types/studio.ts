@@ -801,4 +801,8 @@ export interface CaptureFrameCallbacks {
 	restoreCamera?: (pose: CameraPose) => void;
 	/** Loads every character, prop and stage afresh, for after a whole scene has been replaced. */
 	reloadAssets?: () => void;
+	/** Exports the active 3D stage group as a binary .glb blob. */
+	exportStage3DGlb?: () => Promise<Blob>;
+	/** Exports the current staged 3D scene (cast in current pose, props, and optional 3D stage) as a .glb blob. */
+	exportSceneGlb?: (opts?: { includeStage?: boolean; includeProps?: boolean }) => Promise<Blob>;
 }

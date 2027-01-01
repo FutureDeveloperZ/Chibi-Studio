@@ -634,6 +634,10 @@ export class PropManager {
 		return this.mountedProps.get(id)?.rootGroup ?? null;
 	}
 
+	getWorldRoot(): THREE.Group {
+		return this.worldRoot;
+	}
+
 	dispose(): void {
 		for (const key of [...this.donorEntries.keys()]) {
 			this.clearDonorEntry(key);

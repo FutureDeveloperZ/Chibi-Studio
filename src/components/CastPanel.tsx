@@ -3,6 +3,7 @@ import {
 	Box,
 	ChevronDown,
 	Dices,
+	Download,
 	Loader2,
 	Lock,
 	Music2,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { getBuiltInDanceMeta, isCustomDanceId } from "../engine/BuiltInDances";
+import { downloadNikkeModelGlb } from "../services/assetDownload";
 import { createDefaultPartSwap, useStudioStore } from "../store/useStudioStore";
 import type { PartSourceKind, PartSwapConfig } from "../types/studio";
 import { AxisSliders } from "./AxisSliders";
@@ -277,9 +279,25 @@ export function CastPanel() {
 	const setTarget = useStudioStore((s) => s.setTarget);
 
 	const [swapMenuOpen, setSwapMenuOpen] = useState(false);
+	const [downloadingModel, setDownloadingModel] = useState(false);
 
 	const activeSlot = slots.find((s) => s.id === activeId) ?? slots[0];
 	if (!activeSlot) return null;
+
+	const handleDownloadActiveModel = async () => {
+		if (downloadingModel) return;
+		setDownloadingModel(true);
+		try {
+			const res = await downloadNikkeModelGlb(activeSlot.actor);
+			useStudioStore.getState().notify("ok", `Downloaded ${res.fileName}`);
+		} catch (err) {
+			useStudioStore
+				.getState()
+				.notify("error", err instanceof Error ? err.message : "Model download failed.");
+		} finally {
+			setDownloadingModel(false);
+		}
+	};
 
 	const resolveLabel = (id: string) => {
 		if (isCustomDanceId(id)) {
@@ -456,16 +474,32 @@ export function CastPanel() {
 							</div>
 						</div>
 					</div>
-					<button
-						type="button"
-						className="enikk-btn enikk-btn-sm !text-[11px]"
-						onClick={() => {
-							setTarget("actor");
-							setLeftMode("characters");
-						}}
-					>
-						Pick
-					</button>
+					<div className="flex items-center gap-1 shrink-0">
+						<button
+							type="button"
+							disabled={downloadingModel}
+							title={`Download ${resolveLabel(activeSlot.actor)} (.glb)`}
+							aria-label={`Download ${resolveLabel(activeSlot.actor)} 3D model`}
+							className="enikk-btn enikk-btn-sm !px-1.5"
+							onClick={() => void handleDownloadActiveModel()}
+						>
+							{downloadingModel ? (
+								<Loader2 className="w-3 h-3 animate-spin text-[var(--accent)]" />
+							) : (
+								<Download className="w-3 h-3 text-[var(--accent)]" />
+							)}
+						</button>
+						<button
+							type="button"
+							className="enikk-btn enikk-btn-sm !text-[11px]"
+							onClick={() => {
+								setTarget("actor");
+								setLeftMode("characters");
+							}}
+						>
+							Pick
+						</button>
+					</div>
 				</div>
 
 				{/* Motion Driver B */}

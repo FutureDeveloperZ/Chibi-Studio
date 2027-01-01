@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { AssetDownloadModal } from "./components/AssetDownloadModal";
 import { AutosaveModal } from "./components/AutosaveModal";
 import { DirectorTimeline } from "./components/DirectorTimeline";
 import { ExportModal } from "./components/ExportModal";
@@ -28,8 +29,9 @@ import {
 import { detectTrackBpm } from "./services/beatSync";
 import { fetchNkasCatalog } from "./services/nkasCatalog";
 import { applyUrlStateToStore } from "./services/urlState";
-import { jukeboxStreamUrl, useAudioStore } from "./store/useAudioStore";
+import { useAudioStore, jukeboxStreamUrl } from "./store/useAudioStore";
 import { initAutosave } from "./store/useAutosaveStore";
+import { useExportStore } from "./store/useExportStore";
 import { useMotionStudioStore } from "./store/useMotionStudioStore";
 import { useScenePackageStore } from "./store/useScenePackageStore";
 import { useStudioStore } from "./store/useStudioStore";
@@ -92,6 +94,8 @@ export function App() {
 	const audioRef = useRef<HTMLAudioElement | null>(null);
 	const loadedBgmRef = useRef<string | null>(null);
 	const [autosaveOpen, setAutosaveOpen] = useState(false);
+	const assetDownloadOpen = useExportStore((s) => s.assetDownloadOpen);
+	const setAssetDownloadOpen = useExportStore((s) => s.setAssetDownloadOpen);
 
 	// Sync Enikk theme attribute on documentElement
 	useEffect(() => {
@@ -495,6 +499,10 @@ export function App() {
 					onOpenHistory={() => setAutosaveOpen(true)}
 				/>
 				<AutosaveModal open={autosaveOpen} onClose={() => setAutosaveOpen(false)} />
+				<AssetDownloadModal
+					open={assetDownloadOpen}
+					onClose={() => setAssetDownloadOpen(false)}
+				/>
 				<ExportModal />
 				<ScenePackageModal />
 				<MusicPanel />

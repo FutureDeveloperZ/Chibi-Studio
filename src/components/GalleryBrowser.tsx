@@ -3,6 +3,7 @@ import {
 	AlertTriangle,
 	Box,
 	Check,
+	Download,
 	Image as ImageIcon,
 	Loader2,
 	RefreshCw,
@@ -13,6 +14,7 @@ import {
 	X,
 } from "lucide-react";
 import { BUILT_IN_STAGES_3D, importStage3DFile } from "../engine/StageManager";
+import { downloadActiveGalleryImage, downloadActiveStage3D } from "../services/assetDownload";
 import { deleteUserStageRecord } from "../services/customAssetStore";
 import { fetchGalleryAlbums, getGalleryImageUrl } from "../services/nkasMedia";
 import { CommunityStageLibrary } from "./CommunityStageLibrary";
@@ -133,6 +135,8 @@ export function GalleryBrowser() {
 	const [importingStage, setImportingStage] = useState(false);
 	const [importStageErr, setImportStageErr] = useState<string | null>(null);
 	const [stageDragOver, setStageDragOver] = useState(false);
+	const [downloadingStage, setDownloadingStage] = useState(false);
+	const [downloadingBackdrop, setDownloadingBackdrop] = useState(false);
 
 	const stageFileInputRef = useRef<HTMLInputElement>(null);
 	const scrollRef = useRef<HTMLDivElement>(null);
@@ -280,6 +284,36 @@ export function GalleryBrowser() {
 		removeUserStage(id);
 	};
 
+	const handleDownloadActiveStage = async () => {
+		if (downloadingStage) return;
+		setDownloadingStage(true);
+		try {
+			const res = await downloadActiveStage3D();
+			useStudioStore.getState().notify("ok", `Downloaded ${res.fileName}`);
+		} catch (err) {
+			useStudioStore
+				.getState()
+				.notify("error", err instanceof Error ? err.message : "Stage download failed.");
+		} finally {
+			setDownloadingStage(false);
+		}
+	};
+
+	const handleDownloadBackdrop = async () => {
+		if (downloadingBackdrop) return;
+		setDownloadingBackdrop(true);
+		try {
+			const res = await downloadActiveGalleryImage();
+			useStudioStore.getState().notify("ok", `Downloaded ${res.fileName}`);
+		} catch (err) {
+			useStudioStore
+				.getState()
+				.notify("error", err instanceof Error ? err.message : "Scene image download failed.");
+		} finally {
+			setDownloadingBackdrop(false);
+		}
+	};
+
 	return (
 		<div className="flex min-h-0 flex-1 flex-col overflow-hidden">
 			{/* Top Stage Mode Switcher */}
@@ -347,14 +381,30 @@ export function GalleryBrowser() {
 										{stage.galleryLabel || "Gallery Backdrop"}
 									</div>
 								</div>
-								<button
-									type="button"
-									onClick={handleClearBackdrop}
-									title="Clear Backdrop (Return to Studio)"
-									className="enikk-btn enikk-btn-sm shrink-0 !min-h-[24px] !px-1.5"
-								>
-									<X size={12} />
-								</button>
+								<div className="flex items-center gap-1 shrink-0">
+									<button
+										type="button"
+										disabled={downloadingBackdrop}
+										onClick={() => void handleDownloadBackdrop()}
+										title="Download this 2D scene image"
+										aria-label="Download active gallery scene image"
+										className="enikk-btn enikk-btn-sm shrink-0 !min-h-[24px] !px-1.5"
+									>
+										{downloadingBackdrop ? (
+											<Loader2 size={12} className="animate-spin text-[var(--cyan)]" />
+										) : (
+											<Download size={12} className="text-[var(--cyan)]" />
+										)}
+									</button>
+									<button
+										type="button"
+										onClick={handleClearBackdrop}
+										title="Clear Backdrop (Return to Studio)"
+										className="enikk-btn enikk-btn-sm shrink-0 !min-h-[24px] !px-1.5"
+									>
+										<X size={12} />
+									</button>
+								</div>
 							</div>
 						)}
 
@@ -607,22 +657,38 @@ export function GalleryBrowser() {
 								<span className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--accent)]">
 									3D Stage Tuning
 								</span>
-								<button
-									type="button"
-									onClick={() =>
-										updateStage3D({
-											scale: 1,
-											floorOffset: 0,
-											rotationY: 0,
-											exposure: 1,
-											fogDensity: 35,
-										})
-									}
-									className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-[var(--muted)] hover:text-[var(--accent)]"
-								>
-									<RotateCcw size={10} />
-									Reset
-								</button>
+								<div className="flex items-center gap-2">
+									<button
+										type="button"
+										disabled={downloadingStage}
+										onClick={() => void handleDownloadActiveStage()}
+										title="Download active 3D stage (.glb)"
+										className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-[var(--cyan)] hover:underline disabled:opacity-50"
+									>
+										{downloadingStage ? (
+											<Loader2 size={10} className="animate-spin" />
+										) : (
+											<Download size={10} />
+										)}
+										Download
+									</button>
+									<button
+										type="button"
+										onClick={() =>
+											updateStage3D({
+												scale: 1,
+												floorOffset: 0,
+												rotationY: 0,
+												exposure: 1,
+												fogDensity: 35,
+											})
+										}
+										className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-[var(--muted)] hover:text-[var(--accent)]"
+									>
+										<RotateCcw size={10} />
+										Reset
+									</button>
+								</div>
 							</div>
 
 							{stage.stage3d.status === "loading" && (

@@ -1,4 +1,5 @@
 import {
+	Box,
 	Download,
 	HelpCircle,
 	Loader2,
@@ -46,6 +47,7 @@ export function TopBar() {
 	const addSlot = useStudioStore((s) => s.addSlot);
 	const removeSlot = useStudioStore((s) => s.removeSlot);
 	const setExportSetupOpen = useExportStore((s) => s.setSetupOpen);
+	const setAssetDownloadOpen = useExportStore((s) => s.setAssetDownloadOpen);
 	const openScenePackage = useScenePackageStore((s) => s.openModal);
 	const motionOpen = useMotionStudioStore((s) => s.open);
 	const openMotionStudio = useMotionStudioStore((s) => s.openStudio);
@@ -322,6 +324,17 @@ export function TopBar() {
 				>
 					<Package size={14} className="text-[var(--cyan)]" />
 					<span className="hidden sm:inline">Scene</span>
+				</button>
+
+				<button
+					type="button"
+					onClick={() => setAssetDownloadOpen(true)}
+					aria-haspopup="dialog"
+					className="enikk-btn enikk-btn-sm"
+					title="Download NIKKE 3D models (.glb) or scenes"
+				>
+					<Box size={14} className="text-[var(--accent)]" />
+					<span className="hidden sm:inline">3D</span>
 				</button>
 
 				<button

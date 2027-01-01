@@ -16,6 +16,8 @@ export interface ExportResult {
 export interface ExportJobStore {
 	/** The window with the export options. `open` is the one showing progress and the result. */
 	setupOpen: boolean;
+	/** The dialog for downloading NIKKE 3D models (.glb) and scenes/stages. */
+	assetDownloadOpen: boolean;
 	open: boolean;
 	running: boolean;
 	format: ExportFormat | null;
@@ -28,6 +30,7 @@ export interface ExportJobStore {
 	abortController: AbortController | null;
 
 	setSetupOpen: (setupOpen: boolean) => void;
+	setAssetDownloadOpen: (assetDownloadOpen: boolean) => void;
 	startJob: (format: ExportFormat, totalFrames: number) => AbortController;
 	updateProgress: (phase: string, currentFrame: number, totalFrames: number, progress: number) => void;
 	finishJob: (result: ExportResult) => void;
@@ -38,6 +41,7 @@ export interface ExportJobStore {
 
 export const useExportStore = create<ExportJobStore>((set, get) => ({
 	setupOpen: false,
+	assetDownloadOpen: false,
 	open: false,
 	running: false,
 	format: null,
@@ -50,6 +54,7 @@ export const useExportStore = create<ExportJobStore>((set, get) => ({
 	abortController: null,
 
 	setSetupOpen: (setupOpen) => set({ setupOpen }),
+	setAssetDownloadOpen: (assetDownloadOpen) => set({ assetDownloadOpen }),
 
 	startJob: (format, totalFrames) => {
 		const prev = get().result;

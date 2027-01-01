@@ -64,6 +64,7 @@ import {
 	applyShading,
 	computeAnimeLightDirection,
 	disposeShading,
+	prepareExportMaterials,
 	updateShadingUniforms,
 } from "./ShadingPipeline";
 import { SkeletonOverlay } from "./SkeletonOverlay";
@@ -416,6 +417,8 @@ export class SceneManager {
 			fitCast: (from) => this.fitCast(from),
 			restoreCamera: (pose) => this.restoreCamera(pose),
 			reloadAssets: () => this.reloadAssets(),
+			exportStage3DGlb: () => this.exportStage3DGlb(),
+			exportSceneGlb: (opts) => this.exportSceneGlb(opts),
 		};
 		useStudioStore.getState().setSceneBridge(bridge);
 
@@ -2398,6 +2401,62 @@ export class SceneManager {
 		this.camera.position.copy(saved.cameraPosition);
 		this.controls.target.copy(saved.cameraTarget);
 		this.cameraRig.captureBase(this.camera, this.controls);
+	}
+
+	// ─── 3D GLB Export (Stage / Full Scene) ─────────────────────────────────────
+
+	private async serializeObjectsToGlb(objects: THREE.Object3D[]): Promise<Blob> {
+		const valid = objects.filter((o) => o.visible && o.children.length > 0);
+		if (valid.length === 0) {
+			throw new Error("Nothing visible to export.");
+		}
+		const { GLTFExporter } = await import("three/examples/jsm/exporters/GLTFExporter.js");
+		const exporter = new GLTFExporter();
+		const restore = prepareExportMaterials(valid);
+		try {
+			const input = valid.length === 1 ? valid[0] : valid;
+			const result = await exporter.parseAsync(input, {
+				binary: true,
+				onlyVisible: true,
+			});
+			if (!(result instanceof ArrayBuffer)) {
+				throw new Error("Expected binary GLB output from GLTFExporter.");
+			}
+			return new Blob([result], { type: "model/gltf-binary" });
+		} finally {
+			restore();
+		}
+	}
+
+	async exportStage3DGlb(): Promise<Blob> {
+		if (this.stageManager.group.children.length === 0) {
+			throw new Error("No 3D stage is currently loaded.");
+		}
+		this.scene.updateMatrixWorld(true);
+		return this.serializeObjectsToGlb([this.stageManager.group]);
+	}
+
+	async exportSceneGlb(opts?: { includeStage?: boolean; includeProps?: boolean }): Promise<Blob> {
+		const includeStage = opts?.includeStage ?? true;
+		const includeProps = opts?.includeProps ?? true;
+		this.scene.updateMatrixWorld(true);
+
+		const targets: THREE.Object3D[] = [];
+		for (const managed of this.managedSlots.values()) {
+			if (managed.instance && managed.slotGroup.visible) {
+				targets.push(managed.slotGroup);
+			}
+		}
+		if (includeProps) {
+			const propRoot = this.propManager.getWorldRoot();
+			if (propRoot.children.length > 0) {
+				targets.push(propRoot);
+			}
+		}
+		if (includeStage && this.stageManager.group.visible && this.stageManager.group.children.length > 0) {
+			targets.push(this.stageManager.group);
+		}
+		return this.serializeObjectsToGlb(targets);
 	}
 
 	// ─── Cleanup & Disposal ─────────────────────────────────────────────────────

@@ -418,3 +418,79 @@ export function disposeShading(target: ParsedChibiInstance | THREE.Object3D): vo
 		meshRecords.delete(mesh);
 	}
 }
+
+/**
+ * Temporarily swaps shaded/custom ShaderMaterials back to GLTF-exportable standard
+ * materials and hides outline/wireframe helper meshes. Call the returned cleanup
+ * function in a `finally` block right after `GLTFExporter.parseAsync`.
+ */
+export function prepareExportMaterials(roots: THREE.Object3D[]): () => void {
+	const savedMaterials: Array<{ mesh: THREE.Mesh; material: THREE.Material | THREE.Material[] }> = [];
+	const savedVisibility: Array<{ obj: THREE.Object3D; visible: boolean }> = [];
+	const tempMaterials: THREE.Material[] = [];
+
+	const convertShaderMat = (mat: THREE.Material): THREE.Material => {
+		if (!(mat instanceof THREE.ShaderMaterial)) return mat;
+		const uniforms = mat.uniforms ?? {};
+		const mapCandidate =
+			uniforms.uMap?.value ?? uniforms.map?.value ?? uniforms.uTex0?.value ?? uniforms.tDiffuse?.value;
+		const map = mapCandidate instanceof THREE.Texture ? mapCandidate : null;
+		const colorCandidate = uniforms.uBaseColor?.value ?? uniforms.uColor?.value;
+		const color = colorCandidate instanceof THREE.Color ? colorCandidate.clone() : new THREE.Color(0xffffff);
+		const fallback = new THREE.MeshStandardMaterial({
+			color,
+			map,
+			roughness: 0.85,
+			metalness: 0.0,
+			side: mat.side,
+			transparent: mat.transparent,
+			depthWrite: mat.depthWrite,
+		});
+		tempMaterials.push(fallback);
+		return fallback;
+	};
+
+	for (const root of roots) {
+		root.traverse((obj) => {
+			if (obj.userData?.isOutline || obj.userData?.isWireframeOverlay) {
+				if (obj.visible) {
+					savedVisibility.push({ obj, visible: obj.visible });
+					obj.visible = false;
+				}
+				return;
+			}
+			if (!(obj instanceof THREE.Mesh)) return;
+
+			const rec = meshRecords.get(obj);
+			if (rec) {
+				if (obj.material !== rec.original) {
+					savedMaterials.push({ mesh: obj, material: obj.material });
+					obj.material = rec.original;
+				}
+				return;
+			}
+
+			if (Array.isArray(obj.material)) {
+				if (obj.material.some((m) => m instanceof THREE.ShaderMaterial)) {
+					savedMaterials.push({ mesh: obj, material: obj.material });
+					obj.material = obj.material.map(convertShaderMat);
+				}
+			} else if (obj.material instanceof THREE.ShaderMaterial) {
+				savedMaterials.push({ mesh: obj, material: obj.material });
+				obj.material = convertShaderMat(obj.material);
+			}
+		});
+	}
+
+	return () => {
+		for (const item of savedMaterials) {
+			item.mesh.material = item.material;
+		}
+		for (const item of savedVisibility) {
+			item.obj.visible = item.visible;
+		}
+		for (const mat of tempMaterials) {
+			mat.dispose();
+		}
+	};
+}

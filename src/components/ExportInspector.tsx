@@ -1,8 +1,7 @@
 import { useTransport } from "./useTimelineClock";
-import { Clapperboard, Crop, Download } from "lucide-react";
+import { Clapperboard, Crop } from "lucide-react";
 import { useMemo } from "react";
 import { exportPlan } from "../export/exportPlan";
-import { useExportStore } from "../store/useExportStore";
 import { useStudioStore } from "../store/useStudioStore";
 import { OptionCard, ShapePicker, ToggleSwitch } from "./export/controls";
 import { formatLength, formatShortLabel } from "./export/exportOptions";
@@ -20,8 +19,6 @@ export function ExportInspector() {
 
 	const updateExportSettings = useStudioStore((s) => s.updateExportSettings);
 	const triggerCameraPreset = useStudioStore((s) => s.triggerCameraPreset);
-	const setSetupOpen = useExportStore((s) => s.setSetupOpen);
-	const exportRunning = useExportStore((s) => s.running);
 
 	const plan = useMemo(
 		() =>
@@ -113,16 +110,6 @@ export function ExportInspector() {
 				<p className="m-0 enikk-mono text-[11.5px] text-[var(--cyan)] font-semibold">
 					{summaryParts.join(" / ")}
 				</p>
-
-				<button
-					type="button"
-					disabled={exportRunning}
-					onClick={() => setSetupOpen(true)}
-					className="enikk-btn enikk-btn-accent w-full !min-h-[38px] !text-[13px]"
-				>
-					<Download className="w-4 h-4" />
-					Open export window
-				</button>
 			</section>
 		</div>
 	);
