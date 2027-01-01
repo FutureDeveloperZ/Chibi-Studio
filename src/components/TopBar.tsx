@@ -120,7 +120,7 @@ export function TopBar() {
 						title="Connected directly to NKAS Chibi manifest"
 					>
 						<span className="h-1.5 w-1.5 rounded-full bg-[var(--ok)]" />
-						{variantsCount} NKAS
+						{variantsCount} NIKKES
 					</span>
 				)}
 
