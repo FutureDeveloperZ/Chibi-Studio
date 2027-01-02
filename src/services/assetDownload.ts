@@ -3,7 +3,7 @@ import { useStudioStore } from "../store/useStudioStore";
 import {
 	fetchLibraryStageIndex,
 	isLibraryStageId,
-	libraryAssetUrl,
+	libraryStageAssetUrl,
 	libraryStageSlug,
 } from "./chibiLibrary";
 import { getUserStageRecord } from "./customAssetStore";
@@ -97,7 +97,7 @@ export async function downloadActiveStage3D(
 			throw new Error(`Community stage "${slug}" was not found in the stage index.`);
 		}
 
-		const res = await fetch(libraryAssetUrl(entry.file));
+		const res = await fetch(libraryStageAssetUrl(entry.file, entry), { cache: "no-cache" });
 		if (!res.ok) {
 			throw new Error(`Failed to download stage (${res.status}).`);
 		}

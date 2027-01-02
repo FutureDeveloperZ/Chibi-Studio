@@ -3,12 +3,15 @@ import {
 	Camera,
 	ChevronDown,
 	Database,
+	Download,
 	Grid3X3,
 	Image as ImageIcon,
+	Loader2,
 	Palette,
 	Plus,
 	RefreshCw,
 	RotateCcw,
+	Sliders,
 	Sparkles,
 	Sun,
 	Trash2,
@@ -17,6 +20,7 @@ import {
 	Zap,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { downloadActiveStage3D } from "../services/assetDownload";
 import {
 	CACHE_LIMIT_BYTES,
 	clearPackCache,
@@ -24,6 +28,7 @@ import {
 	type CacheStats,
 } from "../services/modelCache";
 import { useStudioStore } from "../store/useStudioStore";
+import { StageElementsPanel } from "./StageElementsPanel";
 import type {
 	CameraMotionMode,
 	CameraPreset,
@@ -96,6 +101,7 @@ const SOLID_SWATCHES = ["#101112", "#0f172a", "#ffffff", "#1d78d6", "#00b140"];
 
 export function StageControls() {
 	const stage = useStudioStore((s) => s.stage);
+	const userStages = useStudioStore((s) => s.userStages);
 	const cameraPreset = useStudioStore((s) => s.camera.preset);
 	const flyMode = useStudioStore((s) => s.ui.flyMode);
 	const setFlyMode = useStudioStore((s) => s.setFlyMode);
@@ -107,6 +113,7 @@ export function StageControls() {
 	);
 
 	const updateStage = useStudioStore((s) => s.updateStage);
+	const updateStage3D = useStudioStore((s) => s.updateStage3D);
 	const selectStage3D = useStudioStore((s) => s.selectStage3D);
 	const updateStageFx = useStudioStore((s) => s.updateStageFx);
 	const updateCameraRig = useStudioStore((s) => s.updateCameraRig);
@@ -122,6 +129,26 @@ export function StageControls() {
 		limitBytes: CACHE_LIMIT_BYTES,
 	});
 	const [cacheBusy, setCacheBusy] = useState(false);
+	const [downloadingStage, setDownloadingStage] = useState(false);
+
+	const is3DStageActive = stage.background === "stage3d" && Boolean(stage.stage3d.activeId);
+	const activeUserStageEntry = userStages.find((u) => u.id === stage.stage3d.activeId);
+	const activeSpawns = activeUserStageEntry?.meta?.spawns ?? [];
+
+	const handleDownloadActiveStage = async () => {
+		if (downloadingStage) return;
+		setDownloadingStage(true);
+		try {
+			const res = await downloadActiveStage3D();
+			useStudioStore.getState().notify("ok", `Downloaded ${res.fileName}`);
+		} catch (err) {
+			useStudioStore
+				.getState()
+				.notify("error", err instanceof Error ? err.message : "Stage download failed.");
+		} finally {
+			setDownloadingStage(false);
+		}
+	};
 
 	const refreshCacheStats = useCallback(async () => {
 		setCacheBusy(true);
@@ -155,6 +182,193 @@ export function StageControls() {
 
 	return (
 		<div className="flex flex-col gap-3">
+			{/* 3D Stage Tuning (when a 3D Stage is active) */}
+			{is3DStageActive && (
+				<section className="enikk-card p-2.5 flex flex-col gap-2">
+					<div className="flex items-center justify-between gap-2">
+						<span className="diamond-heading">
+							<Sliders className="w-3.5 h-3.5 text-[var(--accent)]" />
+							3D Stage Tuning
+						</span>
+						<div className="flex items-center gap-2">
+							<button
+								type="button"
+								disabled={downloadingStage}
+								onClick={() => void handleDownloadActiveStage()}
+								title="Download active 3D stage (.glb)"
+								className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-[var(--cyan)] hover:underline disabled:opacity-50"
+							>
+								{downloadingStage ? (
+									<Loader2 size={10} className="animate-spin" />
+								) : (
+									<Download size={10} />
+								)}
+								Download
+							</button>
+							<button
+								type="button"
+								onClick={() =>
+									updateStage3D({
+										scale: 1,
+										floorOffset: 0,
+										rotationY: 0,
+										exposure: 1,
+										fogDensity: 35,
+									})
+								}
+								className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-[var(--muted)] hover:text-[var(--accent)]"
+							>
+								<RotateCcw size={10} />
+								Reset
+							</button>
+						</div>
+					</div>
+
+					{stage.stage3d.status === "loading" && (
+						<div className="flex items-center gap-1.5 text-[11px] text-[var(--cyan)]">
+							<Loader2 size={12} className="animate-spin" />
+							<span>Loading 3D stage geometry...</span>
+						</div>
+					)}
+
+					{stage.stage3d.status === "error" && stage.stage3d.error && (
+						<div className="rounded border border-[var(--danger)]/60 bg-[var(--danger-soft)] p-1.5 text-[10.5px] text-[var(--danger)]">
+							{stage.stage3d.error}
+						</div>
+					)}
+
+					{activeSpawns.length > 1 && (
+						<div className="flex flex-col gap-1">
+							<span className="text-[10px] font-bold uppercase tracking-wider text-[var(--muted)]">
+								Stage Spawn Point
+							</span>
+							<select
+								value={stage.stage3d.activeSpawnId ?? activeSpawns[0].id}
+								onChange={(e) => updateStage3D({ activeSpawnId: e.target.value })}
+								className="enikk-select !min-h-[28px] !py-0.5 text-[11.5px]"
+							>
+								{activeSpawns.map((sp) => (
+									<option key={sp.id} value={sp.id}>
+										{sp.name}
+									</option>
+								))}
+							</select>
+						</div>
+					)}
+
+					<div className="flex flex-col gap-1">
+						<div className="flex justify-between text-[10.5px]">
+							<span className="text-[var(--muted)]">Scale</span>
+							<span className="enikk-mono">{stage.stage3d.scale.toFixed(2)}×</span>
+						</div>
+						<input
+							type="range"
+							className="enikk-range"
+							min={0.25}
+							max={3.5}
+							step={0.05}
+							value={stage.stage3d.scale}
+							onChange={(e) =>
+								updateStage3D({ scale: Number.parseFloat(e.target.value) })
+							}
+						/>
+					</div>
+
+					<div className="flex flex-col gap-1">
+						<div className="flex justify-between text-[10.5px]">
+							<span className="text-[var(--muted)]">Floor Offset Y</span>
+							<span className="enikk-mono">
+								{stage.stage3d.floorOffset.toFixed(2)} m
+							</span>
+						</div>
+						<input
+							type="range"
+							className="enikk-range"
+							min={-2}
+							max={2}
+							step={0.02}
+							value={stage.stage3d.floorOffset}
+							onChange={(e) =>
+								updateStage3D({ floorOffset: Number.parseFloat(e.target.value) })
+							}
+						/>
+					</div>
+
+					<div className="flex flex-col gap-1">
+						<div className="flex justify-between text-[10.5px]">
+							<span className="text-[var(--muted)]">Rotate Y</span>
+							<span className="enikk-mono">{Math.round(stage.stage3d.rotationY)}°</span>
+						</div>
+						<input
+							type="range"
+							className="enikk-range"
+							min={-180}
+							max={180}
+							step={1}
+							value={stage.stage3d.rotationY}
+							onChange={(e) =>
+								updateStage3D({ rotationY: Number.parseInt(e.target.value, 10) })
+							}
+						/>
+					</div>
+
+					<div className="flex flex-col gap-1">
+						<div className="flex justify-between text-[10.5px]">
+							<span className="text-[var(--muted)]">Stage Exposure</span>
+							<span className="enikk-mono">{stage.stage3d.exposure.toFixed(2)}×</span>
+						</div>
+						<input
+							type="range"
+							className="enikk-range"
+							min={0.35}
+							max={2.0}
+							step={0.05}
+							value={stage.stage3d.exposure}
+							onChange={(e) =>
+								updateStage3D({ exposure: Number.parseFloat(e.target.value) })
+							}
+						/>
+					</div>
+
+					<div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--line)]">
+						<button
+							type="button"
+							aria-pressed={stage.stage3d.fogEnabled}
+							onClick={() =>
+								updateStage3D({ fogEnabled: !stage.stage3d.fogEnabled })
+							}
+							className={`enikk-btn enikk-btn-sm !min-h-[24px] !px-2 !text-[10px] ${
+								stage.stage3d.fogEnabled ? "enikk-btn-cyan" : ""
+							}`}
+						>
+							Fog: {stage.stage3d.fogEnabled ? "ON" : "OFF"}
+						</button>
+						<input
+							type="color"
+							disabled={!stage.stage3d.fogEnabled}
+							value={stage.stage3d.fogColor}
+							onChange={(e) => updateStage3D({ fogColor: e.target.value })}
+							className="h-6 w-7 cursor-pointer rounded border border-[var(--card-border)] bg-transparent p-0.5 disabled:opacity-40"
+						/>
+						<input
+							type="range"
+							className="enikk-range flex-1"
+							min={0}
+							max={100}
+							step={1}
+							disabled={!stage.stage3d.fogEnabled}
+							value={stage.stage3d.fogDensity}
+							onChange={(e) =>
+								updateStage3D({ fogDensity: Number.parseInt(e.target.value, 10) })
+							}
+						/>
+					</div>
+				</section>
+			)}
+
+			{/* Editable 3D Stage Actors & Props (when a 3D Stage is active) */}
+			<StageElementsPanel />
+
 			{/* Shading Pipeline */}
 			<section className="enikk-card p-2.5 flex flex-col gap-2.5">
 				<div className="flex items-center justify-between gap-2">

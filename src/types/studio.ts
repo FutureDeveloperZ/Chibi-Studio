@@ -177,7 +177,55 @@ export interface CustomStage3DEntry {
 	meta?: Stage3DPackMeta;
 }
 
+export type StageElementKind = "animated" | "prop" | "group";
+
+export interface StageElementInfo {
+	id: string;
+	name: string;
+	kind: StageElementKind;
+	animated: boolean;
+	clipNames: string[];
+	duration: number; // longest clip, in seconds
+	meshCount: number;
+	skinned: boolean;
+	/** True when this skinned element has a humanoid biped skeleton (eligible for Make Dancer). */
+	humanoid?: boolean;
+	/** Optional scene/timeline group ID when the stage contains multiple story vignettes. */
+	sceneId?: string;
+}
+
+export interface StageSceneInfo {
+	id: string;
+	name: string;
+	elementIds: string[];
+	actorCount: number;
+	/** True when this scene shares character codes with another scene in the same stage. */
+	hasOverlap: boolean;
+	/** Included in the automatic "No Dupes" view when scenes overlap. */
+	defaultInDedup: boolean;
+}
+
+export interface StageElementOverride {
+	visible: boolean;
+	paused: boolean;
+	speed: number; // 0..3
+	timeOffset: number; // seconds
+	clipName: string | null; // null plays all, "__rest__" restores the authored pose
+	position: Vec3; // local offset
+	rotation: Vec3; // Euler degrees
+	scale: Vec3; // multiplier
+}
+
 export interface Stage3DSettings {
+	animPlaying?: boolean;
+	animSpeed?: number;
+	selectedElementId?: string | null;
+	elements?: Record<string, StageElementOverride>;
+	discoveredElements?: StageElementInfo[]; // runtime only
+	/** Active stage scene/phase filter: `"__dedup__"`, `"__all__"`, `"__none__"`, or a `StageSceneInfo.id`. */
+	activeSceneId?: string | null;
+	/** Runtime-only list of discovered story/timeline scene groups inside the active 3D stage. */
+	discoveredScenes?: StageSceneInfo[];
 	activeId: string | null; // BuiltInStage3DId | "stage3d:user:<hash>" | null
 	scale: number;
 	floorOffset: number;
@@ -792,6 +840,8 @@ export interface CaptureFrameCallbacks {
 	getViewportCanvas: () => HTMLCanvasElement | null;
 	fitCrop: () => void;
 	applyCameraPreset: (preset: CameraPreset) => void;
+	focusStageElement?: (elementId: string) => void;
+	focusStageScene?: (sceneId: string) => void;
 	getCameraSnapshot?: () => { position: Vec3; target: Vec3; fov: number } | null;
 	/** Where a camera tracking this would aim now. `null` if it isn't there. */
 	getTrackPoint?: (target: CameraTrackTarget) => Vec3 | null;
@@ -803,6 +853,14 @@ export interface CaptureFrameCallbacks {
 	reloadAssets?: () => void;
 	/** Exports the active 3D stage group as a binary .glb blob. */
 	exportStage3DGlb?: () => Promise<Blob>;
+	/** Exports a single discovered stage element (character or prop) as a clean standalone .glb. */
+	exportStageElementGlb?: (elementId: string) => Promise<{
+		blob: Blob;
+		fileName: string;
+		name: string;
+		worldPosition: Vec3;
+		isHumanoid: boolean;
+	}>;
 	/** Exports the current staged 3D scene (cast in current pose, props, and optional 3D stage) as a .glb blob. */
 	exportSceneGlb?: (opts?: { includeStage?: boolean; includeProps?: boolean }) => Promise<Blob>;
 }

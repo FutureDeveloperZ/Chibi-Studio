@@ -12,6 +12,7 @@ interface FloorSource {
 	mesh: THREE.Mesh;
 	geometry: THREE.BufferGeometry;
 	material: THREE.Material | THREE.Material[];
+	walkableMaterials: boolean[] | null;
 	position: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined;
 	positionVersion: number;
 	index: THREE.BufferAttribute | null;
@@ -20,14 +21,19 @@ interface FloorSource {
 	matrixWorld: THREE.Matrix4;
 }
 
-/** Whether a mesh counts as solid stage geometry that can be stood on. */
-export function isWalkableMesh(mesh: THREE.Mesh): boolean {
-	if (!mesh.visible || mesh.userData.isSky || mesh.userData.ignoreGround) return false;
-	if ((mesh.layers.mask & 1) === 0) return false; // a default Raycaster only sees layer 0
-	const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+export function isWalkableMaterial(mat: THREE.Material | undefined): boolean {
 	if (!mat || mat.transparent || mat.alphaTest > 0.05) return false;
 	if (mat.userData.solid === false) return false;
 	return !(mat as THREE.ShaderMaterial).uniforms?.skyDistance?.value;
+}
+
+/** Whether a mesh contains solid stage geometry that can be stood on. */
+export function isWalkableMesh(mesh: THREE.Mesh): boolean {
+	if (!mesh.visible || mesh.userData.isSky || mesh.userData.ignoreGround) return false;
+	if ((mesh.layers.mask & 1) === 0) return false; // a default Raycaster only sees layer 0
+	const material = mesh.material;
+	if (!Array.isArray(material)) return isWalkableMaterial(material);
+	return mesh.geometry.groups.some((group) => isWalkableMaterial(material[group.materialIndex ?? 0]));
 }
 
 const versionOf = (attr: FloorSource["position"]): number =>
@@ -250,6 +256,7 @@ function captureSource(mesh: THREE.Mesh): FloorSource {
 		mesh,
 		geometry: mesh.geometry,
 		material: mesh.material,
+		walkableMaterials: Array.isArray(mesh.material) ? mesh.material.map(isWalkableMaterial) : null,
 		position,
 		positionVersion: versionOf(position),
 		index: mesh.geometry.index,
@@ -261,6 +268,15 @@ function captureSource(mesh: THREE.Mesh): FloorSource {
 
 function sourceMatches(source: FloorSource, mesh: THREE.Mesh): boolean {
 	const instanced = mesh instanceof THREE.InstancedMesh ? mesh : null;
+	// A group can become non-solid without changing the array or excluding the whole mesh.
+	const material = mesh.material;
+	if (Array.isArray(material)) {
+		const previous = source.walkableMaterials;
+		if (!previous || previous.length !== material.length) return false;
+		for (let i = 0; i < material.length; i++) {
+			if (isWalkableMaterial(material[i]) !== previous[i]) return false;
+		}
+	}
 	return (
 		source.mesh === mesh &&
 		source.geometry === mesh.geometry &&
@@ -348,7 +364,7 @@ function collectFloorTriangles(mesh: THREE.Mesh, out: TriangleBuffer): void {
 		if (Array.isArray(material)) {
 			for (const group of geometry.groups) {
 				const groupMaterial = material[group.materialIndex ?? 0];
-				if (!groupMaterial) continue;
+				if (!isWalkableMaterial(groupMaterial)) continue;
 				addRange(
 					groupMaterial.side,
 					Math.max(group.start, drawStart),

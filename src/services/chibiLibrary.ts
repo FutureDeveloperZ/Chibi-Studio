@@ -112,12 +112,29 @@ export function libraryAssetUrl(relPath: string): string {
 	return `${LIBRARY_BASE}/${encoded}`;
 }
 
+/** Cache-busted URL for a library stage asset (GLB or thumbnail) keyed by its indexed size. */
+export function libraryStageAssetUrl(
+	relPath: string,
+	entry: Pick<LibraryStageEntry, "bytes" | "triangles">,
+): string {
+	const base = libraryAssetUrl(relPath);
+	const ver = entry.bytes ? `${entry.bytes}-${entry.triangles ?? 0}` : "";
+	if (!ver) return base;
+	return `${base}${base.includes("?") ? "&" : "?"}v=${encodeURIComponent(ver)}`;
+}
+
 let danceIndexPromise: Promise<LibraryDanceIndex> | null = null;
 let stageIndexPromise: Promise<LibraryStageIndex> | null = null;
 let rootCatalogPromise: Promise<LibraryRootCatalog> | null = null;
 
-async function fetchJson<T>(url: string): Promise<T> {
-	const res = await fetch(url, { headers: { Accept: "application/json" } });
+async function fetchJson<T>(url: string, force = false): Promise<T> {
+	const reqUrl = force
+		? `${url}${url.includes("?") ? "&" : "?"}_t=${Date.now()}`
+		: url;
+	const res = await fetch(reqUrl, {
+		headers: { Accept: "application/json" },
+		cache: force ? "no-store" : "no-cache",
+	});
 	if (!res.ok) {
 		throw new Error(`Library request failed (${res.status}) for ${url}`);
 	}
@@ -138,24 +155,26 @@ export function fetchLibraryRootCatalog(): Promise<LibraryRootCatalog> {
 
 export function fetchLibraryDanceIndex(force = false): Promise<LibraryDanceIndex> {
 	if (!danceIndexPromise || force) {
-		danceIndexPromise = fetchJson<LibraryDanceIndex>(libraryAssetUrl("dances/index.json")).catch(
-			(err) => {
-				danceIndexPromise = null;
-				throw err;
-			},
-		);
+		danceIndexPromise = fetchJson<LibraryDanceIndex>(
+			libraryAssetUrl("dances/index.json"),
+			force,
+		).catch((err) => {
+			danceIndexPromise = null;
+			throw err;
+		});
 	}
 	return danceIndexPromise;
 }
 
 export function fetchLibraryStageIndex(force = false): Promise<LibraryStageIndex> {
 	if (!stageIndexPromise || force) {
-		stageIndexPromise = fetchJson<LibraryStageIndex>(libraryAssetUrl("stages/index.json")).catch(
-			(err) => {
-				stageIndexPromise = null;
-				throw err;
-			},
-		);
+		stageIndexPromise = fetchJson<LibraryStageIndex>(
+			libraryAssetUrl("stages/index.json"),
+			force,
+		).catch((err) => {
+			stageIndexPromise = null;
+			throw err;
+		});
 	}
 	return stageIndexPromise;
 }
@@ -242,7 +261,10 @@ export async function fetchLibraryStage(
 	const totalBytes = entry.bytes || 0;
 	opts?.onProgress?.(0, totalBytes, entry.name);
 
-	const glbRes = await fetch(libraryAssetUrl(entry.file), { signal: opts?.signal });
+	const glbRes = await fetch(libraryStageAssetUrl(entry.file, entry), {
+		signal: opts?.signal,
+		cache: "no-cache",
+	});
 	if (!glbRes.ok) {
 		throw new Error(`Library stage download failed (${glbRes.status}) for ${entry.name}`);
 	}

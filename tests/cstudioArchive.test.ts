@@ -569,3 +569,28 @@ test("the viewport is photographed small and its camera comes back", async () =>
 	await importCstudioArchive(blob);
 	expect(calls).toEqual(["reload", pose]);
 });
+
+test("stage element edits survive archive export without the runtime stage inventory", async () => {
+	const store = useStudioStore.getState();
+	store.updateStage3D({
+		animPlaying: false,
+		animSpeed: 0.75,
+		discoveredElements: [{
+			id: "ball", name: "Ball", kind: "animated", animated: true,
+			clipNames: ["Bounce"], duration: 2, meshCount: 1, skinned: false,
+		}],
+	});
+	store.updateStageElement("ball", {
+		clipName: "Bounce", visible: false, speed: 2, timeOffset: -1.25,
+		position: [1, 2, 3], rotation: [0, 45, 0], scale: [1, 2, 1],
+	});
+	const expected = useStudioStore.getState().stage.stage3d.elements;
+	const { blob } = await exportCstudioArchive();
+	const { manifest } = await inspectCstudioArchive(blob);
+	expect(manifest.scene.stage.stage3d.discoveredElements).toBeUndefined();
+	await freshStudio();
+	await importCstudioArchive(blob);
+	const restored = useStudioStore.getState().stage.stage3d;
+	expect(restored).toMatchObject({ animPlaying: false, animSpeed: 0.75, discoveredElements: [] });
+	expect(restored.elements).toEqual(expected);
+});

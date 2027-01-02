@@ -4,7 +4,7 @@
 // three.js lights reach almost nothing here. These are worked in every material's own shader instead,
 // from one shared list, which also means adding a light never recompiles a stage.
 import * as THREE from "three";
-import type { LightItem, LightPose } from "../types/studio";
+import type { LightItem, LightPose, ShadingMode, StageSettings } from "../types/studio";
 
 export const MAX_STAGE_LIGHTS = 8;
 
@@ -19,6 +19,13 @@ export const stageLightUniforms = {
 	stFor: floats(2), // cosine where full light starts, who it lights (1 cast + 2 stage)
 	stCast: { value: 1 },
 	stStage: { value: 1 },
+	// 0 = unlit, 1 = softLit, 2 = animeCel, 3 = wireframe
+	stShadeMode: { value: 0 },
+	stAnimeDir: { value: new THREE.Vector3(0.35, 0.72, 0.6).normalize() },
+	stAnimeShade: { value: 0.64 },
+	stAnimeShine: { value: 0.48 },
+	stAnimeRim: { value: 0.55 },
+	stAnimeExp: { value: 1.06 },
 };
 
 export const STAGE_LIGHT_GLSL = /* glsl */ `
@@ -29,6 +36,12 @@ uniform vec4 stCol[${MAX_STAGE_LIGHTS}];
 uniform vec2 stFor[${MAX_STAGE_LIGHTS}];
 uniform float stCast;
 uniform float stStage;
+uniform float stShadeMode;
+uniform vec3 stAnimeDir;
+uniform float stAnimeShade;
+uniform float stAnimeShine;
+uniform float stAnimeRim;
+uniform float stAnimeExp;
 
 vec3 stLight(vec4 P, vec4 A, vec4 C, float inner, vec3 p, out vec3 way) {
 	vec3 to = P.xyz - p;
@@ -70,8 +83,30 @@ vec3 stLitCast(vec3 base, vec3 N, vec3 p) {
 	return lit;
 }
 
-// Scenery: pools of light added over what's there. A zero normal means "facing it".
-vec3 stLitStage(vec3 base, vec3 albedo, vec3 N, vec3 p) {
+// Scenery: responds to studio shading pipeline (Unlit / Soft Lit / Anime Cel / Wireframe)
+// plus user-placed stage lights. A zero normal means baked-light scenery without vertex normals.
+vec3 stLitStage(vec3 base, vec3 albedo, vec3 emissive, vec3 N, vec3 p) {
+	vec3 shaded = base;
+	if (dot(N, N) > 0.0) {
+		if (stShadeMode < 0.5 || stShadeMode >= 2.5) {
+			// Unlit or Wireframe: flat crisp albedo + emissive matching unlit chibis
+			shaded = albedo + emissive;
+		} else if (stShadeMode >= 1.5 && stShadeMode < 2.5) {
+			// Anime Cel: 2-band cel shadow + soft rim + exposure controlled by studio sliders
+			float ndl = dot(N, normalize(stAnimeDir));
+			float litBand = smoothstep(0.06, 0.14, ndl);
+			float shadeDepth = mix(0.92, 0.42, clamp(stAnimeShade, 0.0, 1.0));
+			vec3 shadowTint = mix(vec3(0.86, 0.88, 0.96), vec3(0.76, 0.80, 0.94), stAnimeShade);
+			vec3 cel = albedo * mix(shadowTint * shadeDepth, vec3(1.0), litBand);
+			vec3 viewDir = normalize(cameraPosition - p);
+			float ndv = max(dot(N, viewDir), 0.0);
+			float rim = pow(1.0 - ndv, 3.0) * smoothstep(-0.15, 0.45, ndl) * stAnimeRim * 0.45;
+			float spec = pow(max(dot(N, normalize(normalize(stAnimeDir) + viewDir)), 0.0), 28.0) * stAnimeShine * 0.22 * litBand;
+			shaded = (cel + albedo * rim + vec3(spec)) * stAnimeExp + emissive;
+		}
+	} else if (stShadeMode >= 1.5 && stShadeMode < 2.5) {
+		shaded = base * stAnimeExp;
+	}
 	vec3 sum = vec3(0.0);
 	vec3 way;
 	for (int i = 0; i < ${MAX_STAGE_LIGHTS}; i++) {
@@ -80,7 +115,7 @@ vec3 stLitStage(vec3 base, vec3 albedo, vec3 N, vec3 p) {
 		vec3 c = stLight(stPos[i], stDir[i], stCol[i], stFor[i].x, p, way);
 		sum += c * (dot(N, N) > 0.0 ? smoothstep(-0.12, 0.42, dot(N, way)) : 1.0);
 	}
-	return base * stStage + albedo * sum * 0.8;
+	return shaded * stStage + albedo * sum * 0.8;
 }
 `;
 
@@ -95,10 +130,11 @@ export function addStageLighting<M extends THREE.Material>(mat: M, role: "cast" 
 		mat instanceof THREE.MeshLambertMaterial;
 	if (!builtIn || patched.has(mat)) return mat;
 	patched.add(mat);
+	const hasEmissive = !(mat instanceof THREE.MeshBasicMaterial);
 	const apply =
 		role === "cast"
 			? "outgoingLight = stLitCast(outgoingLight, stN, vStP);"
-			: "outgoingLight = stLitStage(outgoingLight, diffuseColor.rgb, stN, vStP);";
+			: `outgoingLight = stLitStage(outgoingLight, diffuseColor.rgb, ${hasEmissive ? "totalEmissiveRadiance" : "vec3(0.0)"}, stN, vStP);`;
 	mat.onBeforeCompile = (shader) => {
 		Object.assign(shader.uniforms, stageLightUniforms);
 		shader.vertexShader = shader.vertexShader
@@ -178,4 +214,21 @@ export function setStageLights(lights: PlacedLight[], castLight: number, stageLi
 		n++;
 	}
 	u.stCount.value = n;
+}
+
+const shadeModeIndex: Record<ShadingMode, number> = {
+	unlit: 0,
+	softLit: 1,
+	animeCel: 2,
+	wireframe: 3,
+};
+
+export function setStageShading(stage: StageSettings, lightDir: THREE.Vector3): void {
+	const u = stageLightUniforms;
+	u.stShadeMode.value = shadeModeIndex[stage.shading] ?? 0;
+	u.stAnimeDir.value.copy(lightDir).normalize();
+	u.stAnimeShade.value = stage.animeShade / 100;
+	u.stAnimeShine.value = stage.animeShine / 100;
+	u.stAnimeRim.value = stage.animeRim / 100;
+	u.stAnimeExp.value = stage.animeExposure / 100;
 }

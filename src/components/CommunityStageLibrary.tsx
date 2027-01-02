@@ -2,7 +2,7 @@ import { Box, Check, Globe2, Loader2, RefreshCw, Search, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
 	fetchLibraryStageIndex,
-	libraryAssetUrl,
+	libraryStageAssetUrl,
 	libraryStageFogColor,
 	libraryStageFogDensity,
 	libraryStageId,
@@ -30,7 +30,7 @@ function LibraryStageCard({
 	onSelect: (entry: LibraryStageEntry) => void;
 }) {
 	const [thumbFailed, setThumbFailed] = useState(false);
-	const thumbUrl = entry.thumb ? libraryAssetUrl(entry.thumb) : null;
+	const thumbUrl = entry.thumb ? libraryStageAssetUrl(entry.thumb, entry) : null;
 
 	return (
 		<button
@@ -93,6 +93,7 @@ export function CommunityStageLibrary() {
 	const [loadError, setLoadError] = useState<string | null>(null);
 	const [query, setQuery] = useState("");
 	const [game, setGame] = useState("");
+	const [quickFilter, setQuickFilter] = useState<"all" | "nikke" | "dioramas">("all");
 	const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
 	const loadIndex = useCallback(async (force = false) => {
@@ -123,11 +124,33 @@ export function CommunityStageLibrary() {
 			.map(([name, count]) => ({ name, count }));
 	}, [index]);
 
+	const dioramaCount = useMemo(() => {
+		if (!index) return 0;
+		return index.stages.filter(
+			(s) =>
+				s.name.toLowerCase().includes("diorama") ||
+				s.id.includes("diorama"),
+		).length;
+	}, [index]);
+
+	const nikkeCount = useMemo(() => {
+		if (!index) return 0;
+		return index.stages.filter((s) => s.game === "GODDESS OF VICTORY: NIKKE").length;
+	}, [index]);
+
 	const filtered = useMemo(() => {
 		if (!index) return [] as LibraryStageEntry[];
 		const q = query.trim().toLowerCase();
 		return index.stages
 			.filter((s) => {
+				if (quickFilter === "nikke" && s.game !== "GODDESS OF VICTORY: NIKKE") return false;
+				if (
+					quickFilter === "dioramas" &&
+					!s.name.toLowerCase().includes("diorama") &&
+					!s.id.includes("diorama")
+				) {
+					return false;
+				}
 				if (game && s.game !== game) return false;
 				if (!q) return true;
 				return (
@@ -138,11 +161,11 @@ export function CommunityStageLibrary() {
 				);
 			})
 			.sort((a, b) => a.name.localeCompare(b.name));
-	}, [index, game, query]);
+	}, [index, game, query, quickFilter]);
 
 	useEffect(() => {
 		setVisibleCount(PAGE_SIZE);
-	}, [game, query]);
+	}, [game, query, quickFilter]);
 
 	const visible = useMemo(() => filtered.slice(0, visibleCount), [filtered, visibleCount]);
 	const activeId = stage.stage3d.activeId;
@@ -157,7 +180,6 @@ export function CommunityStageLibrary() {
 			rotationY: 0,
 			activeSpawnId: null,
 			exposure: typeof entry.exposure === "number" ? entry.exposure : 1,
-			fogEnabled: true,
 			fogColor: libraryStageFogColor(entry),
 			fogDensity: libraryStageFogDensity(entry),
 		});
@@ -218,6 +240,44 @@ export function CommunityStageLibrary() {
 			{index && (
 				<>
 					<div className="flex flex-col gap-1.5">
+						<div className="grid grid-cols-3 gap-1">
+							<button
+								type="button"
+								onClick={() => {
+									setQuickFilter("all");
+									setGame("");
+								}}
+								className={`enikk-btn enikk-btn-sm !min-h-[24px] !px-1 !text-[10px] ${
+									quickFilter === "all" && !game ? "enikk-btn-cyan" : ""
+								}`}
+							>
+								All ({index.stages.length})
+							</button>
+							<button
+								type="button"
+								onClick={() => {
+									setQuickFilter("nikke");
+									setGame("");
+								}}
+								className={`enikk-btn enikk-btn-sm !min-h-[24px] !px-1 !text-[10px] ${
+									quickFilter === "nikke" ? "enikk-btn-accent" : ""
+								}`}
+							>
+								NIKKE ({nikkeCount})
+							</button>
+							<button
+								type="button"
+								onClick={() => {
+									setQuickFilter("dioramas");
+									setGame("");
+								}}
+								className={`enikk-btn enikk-btn-sm !min-h-[24px] !px-1 !text-[10px] ${
+									quickFilter === "dioramas" ? "enikk-btn-accent" : ""
+								}`}
+							>
+								Dioramas ({dioramaCount})
+							</button>
+						</div>
 						<div className="relative">
 							<Search
 								size={13}
@@ -243,7 +303,10 @@ export function CommunityStageLibrary() {
 						</div>
 						<select
 							value={game}
-							onChange={(e) => setGame(e.target.value)}
+							onChange={(e) => {
+								setGame(e.target.value);
+								if (e.target.value) setQuickFilter("all");
+							}}
 							className="enikk-select !min-h-[28px] !py-0.5 text-[11.5px]"
 						>
 							<option value="">All Games ({index.stages.length})</option>

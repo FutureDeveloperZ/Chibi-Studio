@@ -71,6 +71,7 @@ import { SkeletonOverlay } from "./SkeletonOverlay";
 import { MotionStudioController } from "./motionStudio/MotionStudioController";
 import { SpringBoneSolver } from "./SpringBoneSolver";
 import { StageFxManager } from "./StageFxManager";
+import { setStageShading } from "./StageLighting";
 import { StageManager } from "./StageManager";
 
 const DEG2RAD = Math.PI / 180;
@@ -144,6 +145,7 @@ function selectedCamera(state: ReturnType<typeof useStudioStore.getState>): Dire
 }
 
 type Picked =
+	| { kind: "stageElement"; id: string }
 	| { kind: "camera"; id: string }
 	| { kind: "item"; id: string }
 	| { kind: "prop"; id: string }
@@ -193,6 +195,9 @@ export class SceneManager {
 
 	private rafId: number | null = null;
 	private lastFrameMs = 0;
+	private stageClockSec = 0;
+	private captureStageTimeSec = 0;
+	private captureFrameCount = 0;
 	private disposed = false;
 
 	// Reactive change-detection caches
@@ -205,6 +210,14 @@ export class SceneManager {
 	private lastBgSig = "";
 	private lastStage3dId: string | null = null;
 	private lastStage3dSettingsSig = "";
+	private lastElementSettings?: StageSettings["stage3d"];
+	private stageFocus?: {
+		elapsed: number;
+		from: THREE.Vector3;
+		to: THREE.Vector3;
+		fromTarget: THREE.Vector3;
+		toTarget: THREE.Vector3;
+	};
 	private lastDirectorCamTime = -1;
 	private lastDirector: DirectorState | null = null;
 	private lastCameraView: CameraView | null = null;
@@ -227,7 +240,7 @@ export class SceneManager {
 	private readonly tmpTargetVec = new THREE.Vector3();
 
 	private gizmoDragging = false;
-	private gizmoTargetKind: "slot" | "prop" | "item" | "camera" | null = null;
+	private gizmoTargetKind: Picked["kind"] | null = null;
 	private gizmoTargetId: number | string | null = null;
 	private pointerDownPos: { x: number; y: number } | null = null;
 
@@ -304,6 +317,7 @@ export class SceneManager {
 		this.controls = new ModelOrbitControls(this.camera, canvas);
 		this.controls.target.set(0, 0.96, 0);
 		this.controls.onUserInput = () => {
+			this.stageFocus = undefined;
 			this.directorCamUserOverride = true;
 			this.aimPending = true;
 			const st = useStudioStore.getState();
@@ -412,12 +426,15 @@ export class SceneManager {
 			getViewportCanvas: () => this.renderer.domElement,
 			fitCrop: () => this.applyCameraPreset("fitCrop"),
 			applyCameraPreset: (preset) => this.applyCameraPreset(preset),
+			focusStageElement: (id) => this.focusStageElement(id),
+			focusStageScene: (id) => this.focusStageScene(id),
 			getCameraSnapshot: () => this.snapshotPose(),
 			getTrackPoint: (target) => this.trackPoint(target),
 			fitCast: (from) => this.fitCast(from),
 			restoreCamera: (pose) => this.restoreCamera(pose),
 			reloadAssets: () => this.reloadAssets(),
 			exportStage3DGlb: () => this.exportStage3DGlb(),
+			exportStageElementGlb: (id) => this.exportStageElementGlb(id),
 			exportSceneGlb: (opts) => this.exportSceneGlb(opts),
 		};
 		useStudioStore.getState().setSceneBridge(bridge);
@@ -512,6 +529,10 @@ export class SceneManager {
 				}
 				const rect = canvas.getBoundingClientRect();
 				if (rect.width <= 0 || rect.height <= 0) return;
+				if (state.stage.background === "stage3d" && state.stage.stage3d.selectedElementId) {
+					this.focusStageElement(state.stage.stage3d.selectedElementId);
+					return;
+				}
 				dblNdc.set(
 					((e.clientX - rect.left) / rect.width) * 2 - 1,
 					1 - ((e.clientY - rect.top) / rect.height) * 2,
@@ -597,6 +618,32 @@ export class SceneManager {
 		for (const [id, managed] of this.managedSlots) {
 			if (managed.instance) consider({ kind: "slot", id }, managed.slotGroup);
 		}
+		if (state.stage.background === "stage3d" && !state.tetherCameraId) {
+			const elementsById = new Map(
+				(state.stage.stage3d.discoveredElements ?? []).map((el) => [el.id, el]),
+			);
+			const activeSelectedId = state.stage.stage3d.selectedElementId;
+			for (const hit of this.pickRay.intersectObject(this.stageManager.group, true)) {
+				if (hit.distance >= nearest) break;
+				const id = this.stageManager.findElementIdForObject(hit.object);
+				if (!id) continue;
+				// Raycaster also intersects invisible descendants.
+				let node: THREE.Object3D | null = hit.object;
+				while (node?.visible) node = node.parent;
+				if (node) continue;
+				// Only pick animated/skinned actors or reasonably sized props on direct canvas clicks
+				// so clicking a giant floor/wall doesn't hijack character framing or gizmos.
+				const info = elementsById.get(id);
+				if (info && !info.animated && !info.skinned && id !== activeSelectedId) {
+					const bounds = this.stageManager.getElementWorldBounds(id);
+					if (bounds) {
+						const radius = bounds.getBoundingSphere(new THREE.Sphere()).radius;
+						if (radius > 10) continue;
+					}
+				}
+				return { kind: "stageElement", id };
+			}
+		}
 		return best;
 	}
 
@@ -612,6 +659,9 @@ export class SceneManager {
 				state.setDirectorSelection(picked);
 				if (state.ui.gizmo === "off") state.setGizmo("move");
 				return;
+			case "stageElement":
+				state.selectStageElement(picked.id);
+				return;
 			case "prop":
 				state.setSelectedProp(picked.id);
 				return;
@@ -619,6 +669,7 @@ export class SceneManager {
 				state.setActiveId(picked.id);
 				return;
 			case undefined:
+				if (state.stage.stage3d.selectedElementId) state.selectStageElement(null);
 				if (selectedSceneItem(state) || selectedCamera(state)) state.setDirectorSelection(null);
 				return;
 			default: {
@@ -630,7 +681,7 @@ export class SceneManager {
 
 	private tetherTo(cameraId: string, picked: Picked | null): void {
 		const state = useStudioStore.getState();
-		if (!picked) return; // a miss: keep waiting for a click that lands
+		if (!picked || picked.kind === "stageElement") return; // a miss: keep waiting for a click that lands
 		if (picked.kind === "camera") {
 			state.notify("error", "A camera can't track another camera. Pick a character, prop or light.");
 			return;
@@ -793,6 +844,7 @@ export class SceneManager {
 			this.rigWithLens(latestAfter.stage.cameraRig),
 			trackPt,
 		);
+		this.stepStageFocus(rawDt);
 		this.controls.stepFly(rawDt);
 		this.controls.syncDynamicBounds();
 		this.controls.update();
@@ -840,7 +892,18 @@ export class SceneManager {
 			latestAfter.stage.fx,
 			timeSec,
 		);
-		this.stageManager.update(timeSec, beatClock.pulse, this.camera);
+		// In normal preview mode, `timeline.time` wraps every ~1-2s with the character's
+		// idle clip; advance a continuous stage clock while playback is running so longer
+		// stage choreography plays through without resetting on character idle loops.
+		if (
+			!latestAfter.director.drawerOpen &&
+			latestAfter.timeline.playing &&
+			latestAfter.stage.stage3d.animPlaying !== false
+		) {
+			this.stageClockSec += rawDt * Math.max(0, latestAfter.timeline.speed || 1);
+		}
+		const stageTimeSec = this.resolveStageTime(latestAfter, timeSec, 0, false);
+		this.stageManager.update(stageTimeSec, beatClock.pulse, this.camera);
 		this.stageFx.update(
 			timeSec,
 			beatClock.pulse,
@@ -1161,18 +1224,26 @@ export class SceneManager {
 		this.keyLight.position.copy(this.tmpLightDir).multiplyScalar(6.5);
 		this.keyLight.position.y = Math.max(2.2, this.keyLight.position.y);
 		this.keyLight.castShadow = stage.shadow && stage.shading !== "wireframe";
+		setStageShading(stage, this.tmpLightDir);
+		this.stageManager.applyShadingMode(stage.shading);
 
 		// Background & 3D Stage sync
 		const desiredStage3dId =
 			stage.background === "stage3d" ? stage.stage3d.activeId : null;
 		if (desiredStage3dId !== this.lastStage3dId) {
+			this.stageFocus = undefined;
+			this.stageClockSec = 0;
 			this.lastStage3dId = desiredStage3dId;
 			this.lastStage3dSettingsSig = "";
 			void this.stageManager.loadStage(
 				desiredStage3dId,
 				stage.stage3d,
 				this.scene,
-				(patch) => useStudioStore.getState().updateStage3D(patch),
+				(patch) => {
+					// An edit may have arrived while an asynchronous stage load was pending.
+					if (patch.status === "ready") this.lastElementSettings = undefined;
+					useStudioStore.getState().updateStage3D(patch);
+				},
 			);
 		}
 
@@ -1181,6 +1252,8 @@ export class SceneManager {
 			this.lastStage3dSettingsSig = stage3dSig;
 			this.stageManager.applySettings(stage.stage3d, this.scene);
 		}
+
+		this.syncStageElements(stage.stage3d);
 
 		const bgSig = `${stage.background}|${stage.solidColor}|${stage.galleryUrl ?? ""}|${stage.stage3d.fogColor}`;
 		if (bgSig !== this.lastBgSig) {
@@ -1974,6 +2047,25 @@ export class SceneManager {
 		}
 	}
 
+	private syncStageElements(settings: StageSettings["stage3d"]): void {
+		const prev = this.lastElementSettings;
+		const sceneChanged = prev?.activeSceneId !== settings.activeSceneId;
+		if (
+			!prev ||
+			sceneChanged ||
+			prev.discoveredScenes !== settings.discoveredScenes ||
+			prev.elements !== settings.elements ||
+			prev.animPlaying !== settings.animPlaying ||
+			prev.animSpeed !== settings.animSpeed
+		) {
+			this.stageManager.applyElementOverrides(settings);
+			if (sceneChanged && prev?.activeSceneId != null) {
+				this.stageClockSec = 0;
+			}
+			this.lastElementSettings = settings;
+		}
+	}
+
 	private syncGizmo(state: ReturnType<typeof useStudioStore.getState>): void {
 		const mode = state.ui.gizmo;
 		if (mode === "off" || this.capturing || this.motionStudio.open) {
@@ -1986,8 +2078,9 @@ export class SceneManager {
 			return;
 		}
 
-		const item = selectedSceneItem(state);
-		const cam = selectedCamera(state);
+		const elementId = state.stage.background === "stage3d" ? state.stage.stage3d.selectedElementId : null;
+		const item = elementId ? null : selectedSceneItem(state);
+		const cam = elementId ? null : selectedCamera(state);
 		// Lamps only move, and cameras don't scale.
 		const movesOnly = item?.kind === "light" || (cam && mode === "scale");
 		const threeMode =
@@ -1997,9 +2090,14 @@ export class SceneManager {
 		}
 
 		let targetObj: THREE.Object3D | null = null;
-		let kind: "slot" | "prop" | "item" | "camera" | null = null;
+		let kind: Picked["kind"] | null = null;
 		let id: number | string | null = null;
 
+		if (elementId) {
+			targetObj = this.stageManager.getElementObject(elementId);
+			kind = "stageElement";
+			id = elementId;
+		}
 		if (cam) {
 			targetObj = cam.vmd ? null : this.cameraBodies.getObject(cam.id);
 			kind = "camera";
@@ -2012,14 +2110,14 @@ export class SceneManager {
 				id = item.id;
 			}
 		}
-		if (!targetObj && !cam && state.selectedProp) {
+		if (!elementId && !targetObj && !cam && state.selectedProp) {
 			targetObj = this.propManager.getPropObject(state.selectedProp);
 			if (targetObj) {
 				kind = "prop";
 				id = state.selectedProp;
 			}
 		}
-		if (!targetObj && !cam) {
+		if (!elementId && !targetObj && !cam) {
 			const managed = this.managedSlots.get(state.activeId);
 			if (managed) {
 				targetObj = managed.slotGroup;
@@ -2064,7 +2162,11 @@ export class SceneManager {
 		];
 
 		const store = useStudioStore.getState();
-		if (this.gizmoTargetKind === "item") {
+		if (this.gizmoTargetKind === "stageElement" && typeof this.gizmoTargetId === "string") {
+			if (store.stage.stage3d.selectedElementId !== this.gizmoTargetId ||
+				this.stageManager.getElementObject(this.gizmoTargetId) !== obj) return;
+			store.updateStageElement(this.gizmoTargetId, { position: pos, rotation: rot, scale: scl });
+		} else if (this.gizmoTargetKind === "item") {
 			const item = store.director.items.find((i) => i.id === this.gizmoTargetId);
 			if (!item || !isSceneItem(item)) return;
 			const t = store.timeline.time;
@@ -2154,7 +2256,52 @@ export class SceneManager {
 		return box;
 	}
 
+	focusStageElement(elementId: string): void {
+		if (this.capturing) return;
+		const box = this.stageManager.getElementWorldBounds(elementId);
+		if (!box) return;
+		this.focusWorldBox(box);
+	}
+
+	focusStageScene(sceneId: string): void {
+		if (this.capturing) return;
+		const box = this.stageManager.getSceneWorldBounds(sceneId);
+		if (!box) return;
+		this.focusWorldBox(box);
+	}
+
+	private focusWorldBox(box: THREE.Box3): void {
+		const { center, radius } = box.getBoundingSphere(new THREE.Sphere());
+		const halfFov = this.camera.getEffectiveFOV() * DEG2RAD / 2;
+		const angle = Math.min(halfFov, Math.atan(Math.tan(halfFov) * this.camera.aspect));
+		const distance = Math.max(this.controls.minDistance, radius * 1.15 / Math.sin(angle));
+		const dir = this.camera.position.clone().sub(this.controls.target);
+		if (dir.lengthSq() < 1e-8) dir.set(0, 0, 1);
+		this.controls.resetPitch();
+		this.aimPending = false;
+		const state = useStudioStore.getState();
+		// Inspection must never keyframe or move a director camera.
+		if (state.cameraView.kind === "camera" || (state.cameraView.kind === "live" && state.director.cameraTrackEnabled)) {
+			state.setCameraView({ kind: "free" });
+		}
+		this.stageFocus = {
+			elapsed: 0, from: this.camera.position.clone(), to: dir.setLength(distance).add(center),
+			fromTarget: this.controls.target.clone(), toTarget: center,
+		};
+	}
+
+	private stepStageFocus(dt: number): void {
+		const focus = this.stageFocus;
+		if (!focus) return;
+		focus.elapsed += dt;
+		const t = THREE.MathUtils.smoothstep(focus.elapsed, 0, 0.36);
+		this.camera.position.lerpVectors(focus.from, focus.to, t);
+		this.controls.target.lerpVectors(focus.fromTarget, focus.toTarget, t);
+		if (t === 1) this.stageFocus = undefined;
+	}
+
 	applyCameraPreset(preset: CameraPreset): void {
+		this.stageFocus = undefined;
 		const state = useStudioStore.getState();
 		this.controls.resetPitch();
 		if (preset === "reset" && state.stage.cameraRig.fov !== 38) {
@@ -2292,6 +2439,8 @@ export class SceneManager {
 
 		this.capturing = true;
 		this.captureTransparent = transparent;
+		this.captureStageTimeSec = this.stageClockSec;
+		this.captureFrameCount = 0;
 
 		// Hide editor overlays cleanly during export
 		this.skeletonOverlay.setVisible(false);
@@ -2323,6 +2472,7 @@ export class SceneManager {
 
 	private async sampleAndRender(timeSec: number, dtSec: number): Promise<HTMLCanvasElement> {
 		const state = useStudioStore.getState();
+		this.syncStageElements(state.stage.stage3d);
 		this.evaluateAllSlots(timeSec, dtSec, false, true);
 
 		const beatBpm = state.beatSync.sourceBpm ?? state.beatSync.manualBpm ?? 128;
@@ -2354,7 +2504,8 @@ export class SceneManager {
 			state.stage.fx,
 			timeSec,
 		);
-		this.stageManager.update(timeSec, beatClock.pulse, this.camera);
+		const stageTimeSec = this.resolveStageTime(state, timeSec, dtSec, true);
+		this.stageManager.update(stageTimeSec, beatClock.pulse, this.camera);
 		this.stageFx.update(
 			timeSec,
 			beatClock.pulse,
@@ -2373,6 +2524,25 @@ export class SceneManager {
 
 		this.renderer.render(this.scene, this.camera);
 		return this.renderer.domElement;
+	}
+
+	private resolveStageTime(
+		state: ReturnType<typeof useStudioStore.getState>,
+		timelineTimeSec: number,
+		dtSec: number,
+		isCapture: boolean,
+	): number {
+		if (state.director.drawerOpen) {
+			return timelineTimeSec;
+		}
+		if (!isCapture) {
+			return this.stageClockSec;
+		}
+		if (this.captureFrameCount > 0 && state.stage.stage3d.animPlaying !== false) {
+			this.captureStageTimeSec += Math.max(0, dtSec) * Math.max(0, state.timeline.speed || 1);
+		}
+		this.captureFrameCount++;
+		return this.captureStageTimeSec;
 	}
 
 	private endCapture(): void {
@@ -2434,6 +2604,32 @@ export class SceneManager {
 		}
 		this.scene.updateMatrixWorld(true);
 		return this.serializeObjectsToGlb([this.stageManager.group]);
+	}
+
+	async exportStageElementGlb(elementId: string): Promise<{
+		blob: Blob;
+		fileName: string;
+		name: string;
+		worldPosition: Vec3;
+		isHumanoid: boolean;
+	}> {
+		this.scene.updateMatrixWorld(true);
+		const extracted = this.stageManager.extractElementForExport(elementId);
+		if (!extracted) {
+			throw new Error("Stage element not found.");
+		}
+		try {
+			const blob = await this.serializeObjectsToGlb([extracted.root]);
+			return {
+				blob,
+				fileName: extracted.fileName,
+				name: extracted.name,
+				worldPosition: extracted.worldPosition,
+				isHumanoid: extracted.isHumanoid,
+			};
+		} finally {
+			extracted.dispose();
+		}
 	}
 
 	async exportSceneGlb(opts?: { includeStage?: boolean; includeProps?: boolean }): Promise<Blob> {

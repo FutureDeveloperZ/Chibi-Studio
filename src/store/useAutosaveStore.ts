@@ -50,7 +50,16 @@ function audioFields(a: AudioStore) {
 }
 
 export function computeSceneFingerprint(s: StudioStore, a: AudioStore): string {
-	const { status, error, loadedBytes, totalBytes, ...stage3d } = s.stage.stage3d;
+	const {
+		status,
+		error,
+		loadedBytes,
+		totalBytes,
+		discoveredElements,
+		discoveredScenes,
+		selectedElementId,
+		...stage3d
+	} = s.stage.stage3d;
 	const { detecting, ...beatSync } = s.beatSync;
 	const { drawerOpen, ...director } = s.director;
 	return JSON.stringify([

@@ -1,6 +1,10 @@
 import {
 	Bone,
+	Crosshair,
+	Eye,
+	EyeOff,
 	Hand,
+	Layers,
 	Maximize,
 	MousePointer2,
 	Move,
@@ -13,6 +17,7 @@ import {
 	RotateCw,
 	Route,
 	User,
+	X,
 } from "lucide-react";
 import { CameraBar } from "./director/CameraBar";
 import { useStudioStore } from "../store/useStudioStore";
@@ -46,6 +51,9 @@ export function ViewportToolbar() {
 	const pickupMode = useStudioStore((s) => s.ui.pickupMode);
 	const walkDrawMode = useStudioStore((s) => s.ui.walkDrawMode);
 	const flyMode = useStudioStore((s) => s.ui.flyMode);
+	const stageBackground = useStudioStore((s) => s.stage.background);
+	const stage3d = useStudioStore((s) => s.stage.stage3d);
+	const sceneBridge = useStudioStore((s) => s.sceneBridge);
 
 	const setLeftOpen = useStudioStore((s) => s.setLeftOpen);
 	const setRightOpen = useStudioStore((s) => s.setRightOpen);
@@ -56,6 +64,19 @@ export function ViewportToolbar() {
 	const setWalkDrawMode = useStudioStore((s) => s.setWalkDrawMode);
 	const setFlyMode = useStudioStore((s) => s.setFlyMode);
 	const triggerCameraPreset = useStudioStore((s) => s.triggerCameraPreset);
+	const selectStageElement = useStudioStore((s) => s.selectStageElement);
+	const updateStageElement = useStudioStore((s) => s.updateStageElement);
+	const resetStageElement = useStudioStore((s) => s.resetStageElement);
+
+	const selectedStageElement =
+		stageBackground === "stage3d" && stage3d.selectedElementId
+			? (stage3d.discoveredElements ?? []).find(
+					(e) => e.id === stage3d.selectedElementId,
+				) ?? null
+			: null;
+	const selectedStageElementVisible = selectedStageElement
+		? (stage3d.elements?.[selectedStageElement.id]?.visible ?? true)
+		: true;
 
 	const isLeftVisible = !widen && leftOpen;
 	const isRightVisible = !widen && rightOpen;
@@ -130,6 +151,58 @@ export function ViewportToolbar() {
 						);
 					})}
 				</div>
+
+				{selectedStageElement && (
+					<>
+						<span className="mx-0.5 h-4 w-px bg-[var(--line)]" aria-hidden="true" />
+						<div className="inline-flex h-7 items-center gap-1 rounded-[4px] border border-[var(--accent)]/60 bg-[var(--accent)]/12 px-1.5 text-[11px] font-bold text-[var(--text)]">
+							<Layers size={12} className="shrink-0 text-[var(--accent)]" />
+							<span className="max-w-[120px] truncate">{selectedStageElement.name}</span>
+							<button
+								type="button"
+								title="Focus camera on stage element"
+								onClick={() =>
+									sceneBridge?.focusStageElement?.(selectedStageElement.id)
+								}
+								className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--cyan)] hover:bg-black/20"
+							>
+								<Crosshair size={11} />
+							</button>
+							<button
+								type="button"
+								title={selectedStageElementVisible ? "Hide element" : "Show element"}
+								onClick={() =>
+									updateStageElement(selectedStageElement.id, {
+										visible: !selectedStageElementVisible,
+									})
+								}
+								className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--muted)] hover:bg-black/20 hover:text-[var(--text)]"
+							>
+								{selectedStageElementVisible ? (
+									<Eye size={11} />
+								) : (
+									<EyeOff size={11} className="text-[var(--danger)]" />
+								)}
+							</button>
+							<button
+								type="button"
+								title="Reset element transform & playback"
+								onClick={() => resetStageElement(selectedStageElement.id)}
+								className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--muted)] hover:bg-black/20 hover:text-[var(--accent)]"
+							>
+								<RotateCcw size={11} />
+							</button>
+							<button
+								type="button"
+								title="Deselect stage element"
+								onClick={() => selectStageElement(null)}
+								className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--muted)] hover:bg-black/20 hover:text-[var(--text)]"
+							>
+								<X size={11} />
+							</button>
+						</div>
+					</>
+				)}
 
 				<span className="mx-0.5 h-4 w-px bg-[var(--line)]" aria-hidden="true" />
 

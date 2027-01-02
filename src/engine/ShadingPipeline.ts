@@ -426,8 +426,16 @@ export function disposeShading(target: ParsedChibiInstance | THREE.Object3D): vo
  */
 export function prepareExportMaterials(roots: THREE.Object3D[]): () => void {
 	const savedMaterials: Array<{ mesh: THREE.Mesh; material: THREE.Material | THREE.Material[] }> = [];
+	const savedWireframes: Array<{ mat: THREE.MeshStandardMaterial; wireframe: boolean }> = [];
 	const savedVisibility: Array<{ obj: THREE.Object3D; visible: boolean }> = [];
 	const tempMaterials: THREE.Material[] = [];
+
+	const clearWireframe = (mat: THREE.Material) => {
+		if ("wireframe" in mat && (mat as THREE.MeshStandardMaterial).wireframe) {
+			savedWireframes.push({ mat: mat as THREE.MeshStandardMaterial, wireframe: true });
+			(mat as THREE.MeshStandardMaterial).wireframe = false;
+		}
+	};
 
 	const convertShaderMat = (mat: THREE.Material): THREE.Material => {
 		if (!(mat instanceof THREE.ShaderMaterial)) return mat;
@@ -452,7 +460,9 @@ export function prepareExportMaterials(roots: THREE.Object3D[]): () => void {
 
 	for (const root of roots) {
 		root.traverse((obj) => {
-			if (obj.userData?.isOutline || obj.userData?.isWireframeOverlay) {
+			if (
+				obj.userData?.isOutline || obj.userData?.isWireframeOverlay || obj.userData?.isStageParticles
+			) {
 				if (obj.visible) {
 					savedVisibility.push({ obj, visible: obj.visible });
 					obj.visible = false;
@@ -467,6 +477,9 @@ export function prepareExportMaterials(roots: THREE.Object3D[]): () => void {
 					savedMaterials.push({ mesh: obj, material: obj.material });
 					obj.material = rec.original;
 				}
+				for (const m of Array.isArray(obj.material) ? obj.material : [obj.material]) {
+					if (m) clearWireframe(m);
+				}
 				return;
 			}
 
@@ -475,14 +488,22 @@ export function prepareExportMaterials(roots: THREE.Object3D[]): () => void {
 					savedMaterials.push({ mesh: obj, material: obj.material });
 					obj.material = obj.material.map(convertShaderMat);
 				}
+				for (const m of obj.material) {
+					if (m) clearWireframe(m);
+				}
 			} else if (obj.material instanceof THREE.ShaderMaterial) {
 				savedMaterials.push({ mesh: obj, material: obj.material });
 				obj.material = convertShaderMat(obj.material);
+			} else if (obj.material) {
+				clearWireframe(obj.material);
 			}
 		});
 	}
 
 	return () => {
+		for (const item of savedWireframes) {
+			item.mat.wireframe = item.wireframe;
+		}
 		for (const item of savedMaterials) {
 			item.mesh.material = item.material;
 		}

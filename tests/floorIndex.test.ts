@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as THREE from "three";
-import { FloorIndex, isWalkableMesh } from "../src/engine/FloorIndex";
+import { FloorIndex, isWalkableMaterial, isWalkableMesh } from "../src/engine/FloorIndex";
 import { StageManager } from "../src/engine/StageManager";
 import type { Stage3DSettings } from "../src/types/studio";
 
@@ -23,6 +23,7 @@ function raycastGround(root: THREE.Object3D, x: number, z: number, maxY = 3.5): 
 		if (!(obj instanceof THREE.Mesh) || !isWalkableMesh(obj)) return;
 		for (const hit of raycaster.intersectObject(obj, false)) {
 			if (hit.point.y > maxY + 0.02 || !hit.face) continue;
+			if (Array.isArray(obj.material) && !isWalkableMaterial(obj.material[hit.face.materialIndex])) continue;
 			if (obj instanceof THREE.InstancedMesh) {
 				obj.getMatrixAt(hit.instanceId!, world);
 				world.premultiply(obj.matrixWorld);
@@ -183,6 +184,32 @@ describe("FloorIndex parity with Raycaster", () => {
 		expect(expectParity(groupOf(partial))).toBeGreaterThan(0);
 	});
 
+	test("only solid material groups contribute, regardless of material order", () => {
+		const blended = new THREE.MeshBasicMaterial({ transparent: true });
+		const masked = new THREE.MeshBasicMaterial({ alphaTest: 0.051 });
+		const nonSolid = solid();
+		nonSolid.userData.solid = false;
+		const deck = new THREE.MeshBasicMaterial({ alphaTest: 0.05 });
+		for (const mat of [blended, masked, nonSolid]) {
+			expect(indexOf(floor(1, 4, mat)).triangleCount).toBe(0);
+		}
+		expect(indexOf(floor(1, 4, deck)).triangleCount).toBeGreaterThan(0);
+
+		const strips = new THREE.PlaneGeometry(4, 2, 4, 1).rotateX(-Math.PI / 2);
+		for (let i = 0; i < 4; i++) strips.addGroup(i * 6, 6, i);
+		for (const mats of [[blended, deck, masked, nonSolid], [deck, nonSolid, blended, masked]]) {
+			const mesh = new THREE.Mesh(strips, mats);
+			const index = indexOf(mesh);
+			expect(index.triangleCount).toBe(2);
+			for (let i = 0; i < 4; i++) {
+				const height = ground(index, i - 1.5, 0);
+				if (mats[i] === deck) expect(height).toBeCloseTo(0, 6);
+				else expect(height).toBeNull();
+			}
+			expectParity(mesh);
+		}
+	});
+
 	test("instanced and skinned meshes", () => {
 		const instanced = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.5, 1), solid(), 4);
 		for (let i = 0; i < 4; i++) {
@@ -307,6 +334,22 @@ describe("FloorIndex parity with Raycaster", () => {
 });
 
 describe("FloorIndex rebuilds", () => {
+	test("a single group can change solidity while the rest stay walkable", () => {
+		const plane = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
+		plane.addGroup(0, 3, 0);
+		plane.addGroup(3, 3, 1);
+		const mesh = new THREE.Mesh(plane, [solid(), solid()]);
+		const index = indexOf(mesh);
+		mesh.material[1].transparent = true;
+		expect(index.update(mesh)).toBe(true);
+		expect(index.triangleCount).toBe(1);
+		expect(index.update(mesh)).toBe(false);
+		mesh.material[0].alphaTest = 0.5;
+		expect(isWalkableMesh(mesh)).toBe(false);
+		expect(index.update(mesh)).toBe(true);
+		expect(index.triangleCount).toBe(0);
+	});
+
 	test("only when a walkable mesh changes", () => {
 		const a = floor(0);
 		const b = floor(1, 2);

@@ -55,6 +55,7 @@ import type {
 	SlotTransformKeyframe,
 	SquadGroup,
 	Stage3DSettings,
+	StageElementOverride,
 	StageFxKeyframe,
 	StageFxSettings,
 	StageKeyframe,
@@ -141,14 +142,63 @@ export function createDefaultWalkPath(): WalkPathConfig {
 	};
 }
 
+export function createDefaultStageElementOverride(): StageElementOverride {
+	return {
+		visible: true, paused: false, speed: 1, timeOffset: 0, clipName: null,
+		position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1],
+	};
+}
+
+function stageElementDefaults() {
+	return {
+		animPlaying: true,
+		animSpeed: 1,
+		selectedElementId: null,
+		elements: {},
+		discoveredElements: [],
+		activeSceneId: null,
+		discoveredScenes: [],
+	};
+}
+
+function clearElementSelection(stage: StageSettings): StageSettings {
+	return stage.stage3d.selectedElementId
+		? { ...stage, stage3d: { ...stage.stage3d, selectedElementId: null } }
+		: stage;
+}
+
+const STAGE_FOG_STORAGE_KEY = "enikk-stage-fog-enabled";
+
+function readSavedStageFogEnabled(): boolean {
+	try {
+		if (typeof localStorage === "undefined") return true;
+		const saved = localStorage.getItem(STAGE_FOG_STORAGE_KEY);
+		if (saved === "0" || saved === "false") return false;
+		if (saved === "1" || saved === "true") return true;
+	} catch {
+		// Ignore restricted storage environments.
+	}
+	return true;
+}
+
+function saveStageFogEnabled(enabled: boolean): void {
+	try {
+		if (typeof localStorage === "undefined") return;
+		localStorage.setItem(STAGE_FOG_STORAGE_KEY, enabled ? "1" : "0");
+	} catch {
+		// Ignore restricted storage environments.
+	}
+}
+
 export function createDefaultStage3D(): Stage3DSettings {
 	return {
+		...stageElementDefaults(),
 		activeId: null,
 		scale: 1,
 		floorOffset: 0,
 		rotationY: 0,
 		exposure: 1,
-		fogEnabled: true,
+		fogEnabled: readSavedStageFogEnabled(),
 		fogColor: "#0e121c",
 		fogDensity: 35,
 		activeSpawnId: null,
@@ -537,6 +587,12 @@ export interface StudioStore {
 	removeUserStage: (id: string) => void;
 	updateStage3D: (patch: Partial<Stage3DSettings>) => void;
 	selectStage3D: (stageId: string | null) => void;
+	selectStageElement: (elementId: string | null) => void;
+	setActiveStageScene: (sceneId: string | null) => void;
+	updateStageElement: (elementId: string, patch: Partial<StageElementOverride>) => void;
+	resetStageElement: (elementId: string) => void;
+	resetAllStageElements: () => void;
+	setAllStageElementsVisible: (visible: boolean, filter?: "all" | "animated") => void;
 	updateStageFx: (patch: Partial<StageFxSettings>) => void;
 	updateCameraRig: (patch: Partial<CameraRigSettings>) => void;
 	addCameraKeyframe: (kf: Omit<CameraPathKeyframe, "id">) => void;
@@ -956,6 +1012,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
 	setActiveId: (activeId) =>
 		set((s) => ({
+			stage: clearElementSelection(s.stage),
 			activeId,
 			selectedProp: null,
 			directorSelection: isObjectSelection(s.directorSelection) ? null : s.directorSelection,
@@ -980,6 +1037,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 		const newSlot = createDefaultSlot(nextId, chosen, [spreadX, 0, 0]);
 		set((s) => ({
 			slots: [...s.slots, newSlot],
+			stage: clearElementSelection(s.stage),
 			activeId: nextId,
 			runtime: { ...s.runtime, [nextId]: createDefaultRuntime() },
 		}));
@@ -1241,6 +1299,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 		}
 
 		set((s) => ({
+			stage: clearElementSelection(s.stage),
 			slots: nextSlots,
 			activeId: 1,
 			runtime: nextRuntime,
@@ -1303,7 +1362,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 	addProp: (prop) => {
 		const id = `prop-${crypto.randomUUID().slice(0, 8)}`;
 		const full: MountedProp = { ...prop, id, status: "loading" };
-		set((s) => ({ props: [...s.props, full], selectedProp: id }));
+		set((s) => ({ props: [...s.props, full], selectedProp: id, stage: clearElementSelection(s.stage) }));
 		return id;
 	},
 
@@ -1357,6 +1416,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 	setSelectedProp: (selectedProp) =>
 		set((s) => ({
 			selectedProp,
+			stage: selectedProp ? clearElementSelection(s.stage) : s.stage,
 			directorSelection: isObjectSelection(s.directorSelection) ? null : s.directorSelection,
 		})),
 
@@ -1411,18 +1471,22 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 					? {
 							...s.stage,
 							background: "studio",
-							stage3d: { ...s.stage.stage3d, activeId: null, status: "idle" },
+							stage3d: { ...s.stage.stage3d, ...stageElementDefaults(), activeId: null, status: "idle" },
 						}
 					: s.stage,
 		})),
 
-	updateStage3D: (patch) =>
+	updateStage3D: (patch) => {
+		if (typeof patch.fogEnabled === "boolean") {
+			saveStageFogEnabled(patch.fogEnabled);
+		}
 		set((s) => ({
 			stage: {
 				...s.stage,
 				stage3d: { ...s.stage.stage3d, ...patch },
 			},
-		})),
+		}));
+	},
 
 	selectStage3D: (stageId) =>
 		set((s) => ({
@@ -1431,13 +1495,58 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 				background: stageId ? "stage3d" : "studio",
 				stage3d: {
 					...s.stage.stage3d,
-					activeId: stageId,
-					activeSpawnId: null,
-					status: stageId ? "loading" : "idle",
-					error: undefined,
+					...(s.stage.stage3d.activeId !== stageId && {
+						...stageElementDefaults(),
+						activeId: stageId,
+						activeSpawnId: null,
+						status: stageId ? "loading" : "idle",
+						error: undefined,
+					}),
 				},
 			},
 		})),
+
+	selectStageElement: (selectedElementId) =>
+		set((s) => ({
+			stage: { ...s.stage, stage3d: { ...s.stage.stage3d, selectedElementId } },
+			selectedProp: selectedElementId ? null : s.selectedProp,
+			directorSelection: selectedElementId && isObjectSelection(s.directorSelection) ? null : s.directorSelection,
+		})),
+
+	updateStageElement: (id, patch) => {
+		const { stage, updateStage3D } = get();
+		const elements = stage.stage3d.elements;
+		const next = { ...createDefaultStageElementOverride(), ...elements?.[id], ...patch };
+		next.speed = Math.max(0, Math.min(3, next.speed));
+		updateStage3D({ elements: { ...elements, [id]: next } });
+	},
+
+	resetStageElement: (id) => {
+		const elements = { ...get().stage.stage3d.elements };
+		delete elements[id];
+		get().updateStage3D({ elements });
+	},
+
+	resetAllStageElements: () =>
+		get().updateStage3D({
+			elements: {},
+			selectedElementId: null,
+			animPlaying: true,
+			animSpeed: 1,
+		}),
+
+	setActiveStageScene: (sceneId) =>
+		get().updateStage3D({ activeSceneId: sceneId, selectedElementId: null }),
+
+	setAllStageElementsVisible: (visible, filter = "all") => {
+		const { stage, updateStage3D } = get();
+		const elements = { ...stage.stage3d.elements };
+		for (const { id, animated } of stage.stage3d.discoveredElements ?? []) {
+			if (filter === "animated" && !animated) continue;
+			elements[id] = { ...(elements[id] ?? createDefaultStageElementOverride()), visible };
+		}
+		updateStage3D({ elements });
+	},
 
 	updateStageFx: (patch) =>
 		set((s) => ({
@@ -1704,6 +1813,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 	setDirectorSelection: (directorSelection) =>
 		set((s) => ({
 			directorSelection,
+			stage: isObjectSelection(directorSelection) ? clearElementSelection(s.stage) : s.stage,
 			selectedProp: isObjectSelection(directorSelection) ? null : s.selectedProp,
 			ui: showSettings(s.ui, directorSelection),
 		})),
@@ -1716,6 +1826,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 	addDirectorCamera: (camera) =>
 		set((s) => ({
 			director: { ...s.director, cameras: [...s.director.cameras, camera] },
+			stage: clearElementSelection(s.stage),
 			directorSelection: { kind: "camera", id: camera.id },
 			selectedProp: null,
 			ui: showSettings(s.ui, { kind: "camera", id: camera.id }),
@@ -1834,6 +1945,7 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 	addDirectorItem: (item) =>
 		set((s) => ({
 			director: { ...s.director, items: [...s.director.items, item] },
+			stage: clearElementSelection(s.stage),
 			directorSelection: { kind: "item", id: item.id },
 			selectedProp: null,
 			ui: showSettings(s.ui, { kind: "item", id: item.id }),
@@ -2095,12 +2207,18 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 
 	exportSceneJson: () => {
 		const { slots, props, stage, timeline, director } = get();
+		const {
+			discoveredElements: _runtime,
+			discoveredScenes: _runtimeScenes,
+			selectedElementId: _selectedEl,
+			...stage3d
+		} = stage.stage3d;
 		return {
 			schema: "enikk-chibi-scene/v1",
 			exportedAt: new Date().toISOString(),
 			slots: structuredClone(slots),
 			props: props.map(({ status: _s, error: _e, ...rest }) => structuredClone(rest)),
-			stage: structuredClone(stage),
+			stage: structuredClone({ ...stage, stage3d }),
 			timeline: {
 				time: timeline.time,
 				trimStart: timeline.trimStart,
@@ -2134,7 +2252,14 @@ export const useStudioStore = create<StudioStore>((set, get) => ({
 			stage: {
 				...s.stage,
 				...scene.stage,
-				stage3d: { ...createDefaultStage3D(), ...scene.stage?.stage3d },
+				stage3d: {
+					...createDefaultStage3D(),
+					...scene.stage?.stage3d,
+					discoveredElements: s.stage.stage3d.activeId === scene.stage?.stage3d?.activeId
+						? s.stage.stage3d.discoveredElements : [],
+					discoveredScenes: s.stage.stage3d.activeId === scene.stage?.stage3d?.activeId
+						? s.stage.stage3d.discoveredScenes : [],
+				},
 				fx: { ...createDefaultStageFx(), ...scene.stage?.fx },
 				cameraRig: { ...createDefaultCameraRig(), ...scene.stage?.cameraRig },
 			},
